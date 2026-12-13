@@ -22,6 +22,7 @@
 #include <linux/cpu_pm.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/io-64-nonatomic-lo-hi.h>
 #include <linux/irqdomain.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -785,6 +786,39 @@ static void gic_smp_init(void)
 				  gic_starting_cpu, NULL);
 }
 
+#ifdef CONFIG_MTK_GIC_TARGET_ALL
+/*
+ * The distributor starts SPIs in one-of-N mode. An initial request can
+ * match the software mask before any affinity write. Learn the existing
+ * route without reprogramming the interrupt in that case.
+ */
+static void gic_mtk_init_effective_affinity(struct irq_data *d)
+{
+	void __iomem *reg;
+	unsigned int cpu;
+	u64 route;
+
+	if (!IS_ENABLED(CONFIG_GENERIC_IRQ_EFFECTIVE_AFF_MASK) ||
+	    !cpumask_empty(irq_data_get_effective_affinity_mask(d)) ||
+	    gic_irq(d) >= gic_data.irq_nr)
+		return;
+
+	reg = gic_dist_base(d) + GICD_IROUTER + gic_irq(d) * 8;
+	route = readq_relaxed(reg);
+	if (route & GICD_IROUTER_SPI_MODE_ANY) {
+		irq_data_update_effective_affinity(d, cpu_possible_mask);
+		return;
+	}
+
+	for_each_possible_cpu(cpu) {
+		if (route == gic_mpidr_to_affinity(cpu_logical_map(cpu))) {
+			irq_data_update_effective_affinity(d, cpumask_of(cpu));
+			return;
+		}
+	}
+}
+#endif
+
 static int gic_set_affinity(struct irq_data *d, const struct cpumask *mask_val,
 			    bool force)
 {
@@ -833,8 +867,10 @@ static int gic_set_affinity(struct irq_data *d, const struct cpumask *mask_val,
 	 * no need to update when:
 	 * input mask is equal to the current setting
 	 */
-	if (cpumask_equal(d->common->affinity, mask_val))
+	if (cpumask_equal(d->common->affinity, mask_val)) {
+		gic_mtk_init_effective_affinity(d);
 		return IRQ_SET_MASK_OK_NOCOPY;
+	}
 
 	/*
 	 * cpumask_first_and() returns >= nr_cpu_ids
@@ -872,6 +908,10 @@ static int gic_set_affinity(struct irq_data *d, const struct cpumask *mask_val,
 		gic_unmask_irq(d);
 	else
 		gic_dist_wait_for_rwp();
+
+	/* One-of-N can target any participating CPU, including later arrivals. */
+	irq_data_update_effective_affinity(d, val & GICD_IROUTER_SPI_MODE_ANY ?
+					   cpu_possible_mask : cpumask_of(cpu));
 	return IRQ_SET_MASK_OK;
 #endif
 }
