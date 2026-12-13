@@ -96,6 +96,7 @@ ifneq ($(KERNELRELEASE),)
         export TARGET_BOARD_PLATFORM_WMT=mt6765
         endif
         obj-y += wmt/
+        obj-$(CONFIG_MTK_COMBO_WIFI) += wlan/adaptor/
         obj-$(CONFIG_MTK_COMBO_BT) += bt/
         obj-$(CONFIG_MTK_COMBO_GPS) += gps/
     endif
