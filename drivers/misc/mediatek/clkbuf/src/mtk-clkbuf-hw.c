@@ -1066,9 +1066,19 @@ static struct attribute *clk_buf_attrs[] = {
 	NULL,
 };
 
+static umode_t clk_buf_attr_visible(struct kobject *kobj,
+				    struct attribute *attr, int index)
+{
+	if (attr == __ATTR_OF(clk_buf_capid) &&
+	    (!cfg || !cfg[DEF_CAP_ID].regmap))
+		return 0;
+	return attr->mode;
+}
+
 static struct attribute_group clk_buf_attr_group = {
 	.name	= "clk_buf",
 	.attrs	= clk_buf_attrs,
+	.is_visible = clk_buf_attr_visible,
 };
 
 static int _clk_buf_fs_init(void)
@@ -1285,6 +1295,12 @@ static int _clk_buf_dts_init(struct platform_device *pdev)
 		}
 
 		for (j = start[i]; j < end[i]; j++) {
+			/* The F21 omits CAPID from its MT6357 binding. Only
+			 * skip an absent property. A malformed pair still fails.
+			 */
+			if (j == DEF_CAP_ID &&
+			    !of_find_property(pmic_node, clkbuf_dts[j].prop, NULL))
+				continue;
 			cfg[j].regmap = regmap;
 			if (i == PMIC_R)
 				ret = _clk_buf_dts_init_internal(pmic_node, j);
