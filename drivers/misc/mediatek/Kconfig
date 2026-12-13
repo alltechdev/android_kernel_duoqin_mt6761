@@ -464,6 +464,17 @@ config MTK_MET
 	  Select "Y" if you want to use.
 	  Select "N" if you are not sure.
 
+config F21_MET_DEFAULT
+	tristate "F21 stock MET_DEFAULT compatibility module"
+	default n
+	help
+	  Reproduce the complete behavior of the supplied F21 MET_DEFAULT
+	  module: emit its informational startup message and return success.
+	  The measured stock module implements no profiling, registration,
+	  parameters, callbacks or device interfaces. This option does not
+	  provide the separate MediaTek MET profiling framework.
+	  Select M to retain the stock met.ko module name for vendor loading.
+
 config MTK_GKI_COMPAT
 	bool "Mediatek GKI compatible enhancement"
 	default n
