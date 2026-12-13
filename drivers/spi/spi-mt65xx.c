@@ -18,6 +18,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/ioport.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_gpio.h>
@@ -634,12 +635,17 @@ static int mtk_spi_transfer_one(struct spi_master *master,
 				struct spi_device *spi,
 				struct spi_transfer *xfer)
 {
-	unsigned long  us;
+	u64 us;
 	struct mtk_spi *mdata = spi_master_get_devdata(master);
 
 	spi_debug("xfer->len:%d\n", xfer->len);
-	us = xfer->len * 8 * 1000 * 1000 / xfer->speed_hz;
-	us = us + 20*1000;
+	if (!xfer->speed_hz)
+		return -EINVAL;
+
+	/* The wire time numerator exceeds 32 bits at 537 bytes. */
+	us = div_u64((u64)xfer->len * 8 * USEC_PER_SEC, xfer->speed_hz);
+	/* Keep the 20 ms margin and fit the usecs_to_jiffies() argument. */
+	us = min_t(u64, us + 20 * USEC_PER_MSEC, U32_MAX);
 	pm_qos_update_request_timeout(&mdata->spi_qos_request, 500, us);
 
 	if (master->can_dma(master, spi, xfer))
