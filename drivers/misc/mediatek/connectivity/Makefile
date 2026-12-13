@@ -97,6 +97,7 @@ ifneq ($(KERNELRELEASE),)
         endif
         obj-y += wmt/
         obj-$(CONFIG_MTK_COMBO_BT) += bt/
+        obj-$(CONFIG_MTK_COMBO_GPS) += gps/
     endif
 
 # Otherwise we were called directly from the command line;
