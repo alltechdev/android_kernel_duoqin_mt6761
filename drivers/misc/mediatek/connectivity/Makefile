@@ -96,6 +96,7 @@ ifneq ($(KERNELRELEASE),)
         export TARGET_BOARD_PLATFORM_WMT=mt6765
         endif
         obj-y += wmt/
+        obj-$(CONFIG_MTK_COMBO_BT) += bt/
     endif
 
 # Otherwise we were called directly from the command line;
