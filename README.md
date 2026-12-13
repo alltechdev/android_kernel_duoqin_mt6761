@@ -1,29 +1,40 @@
-# Replacement Android kernel for Duoqin F21 Pro
-Duoqin (Xiaomi) never provided source code for the original `alps-mp-r0.mp1-V7.13`-based v4.19.127
-kernel so here's a best-effort reverse engineered attempt at providing a replacement for it based
-on [`alps-mp-r0.mp1-V8.46`](https://github.com/JamiKettunen/android_kernel_duoqin_mt6761/tree/8f66a5f4b600)
-with some additional commits on top from https://github.com/nokia-mt6761-devs/android_kernel_nokia_mt6761/tree/lineage-21-r :^)
+# Qin F21 Pro kernel
 
-## Known issues compared to stock kernel
-- Bluetooth broken (`libbluetooth_jni.so` fails to `getprop` something and then `com.android.bluetooth` dies?)
-- Internal speaker audio output (BT audio is separate and should work once that's fixed etc)
-  - Internal microphone input on the other hand seems to work already
-- Touchscreen
-  - Seems to be `gsl3680@62` of `i2c0@11007000`, bits of original source seen on https://www.jianshu.com/p/0c2e2c9de62e
-  - [`GT1151`](drivers/input/touchscreen/GT1151) enabled on stock likely unused? causes kernel panic too currently
-- Cameras (missing `sp5508_mipi_raw` & `sp2507_mipi_raw` from [`drivers/misc/mediatek/imgsensor/src/common/v1`](drivers/misc/mediatek/imgsensor/src/common/v1) + device-specific integration)
-  - Flash torchlight also seems tied to cameras, `mt6370_pmu_fled` itself could work already and probes fine at least
-- Battery drains pretty quickly (possibly caused by some of the others above)
+Linux 4.19.127 for the MediaTek MT6761, based on
+[Jami Kettunen’s F21 Pro kernel](https://github.com/JamiKettunen/android_kernel_duoqin_mt6761/tree/b25d98b9f6cc7f39097bd3eea257b04ada7757b9),
+which includes patches from the Nokia MT6761 kernel.
 
-## What works?
-Hopefully everything else, remains to be tested on other units etc :p
+The kernel, all 17 modules and the GSL3680 touchscreen firmware build
+from source. The Wi-Fi, Bluetooth and GPS drivers use MediaTek WMT.
+The radios require vendor firmware.
 
-## Pic of a device with this kernel booted
-![Duoqin F21 Pro booted using an artifacts built from this kernel source showing "cat /proc/version" output in Termux](https://i.imgur.com/sborcuc.jpeg)
+Both cameras, the JPEG encoder and Awinic speaker routing are included.
+The amplifier selects AW87359 or AW87391 firmware by chip ID.
 
-## See also
-- https://github.com/techyminati/android_kernel_teracube_mt6762/tree/2e-r-oss
-- https://github.com/realme-mediatek-dev/android_kernel_realme_mt6765/tree/android-11.0
+Tested on revision 1. Revision 2 and GPS position fixes remain unverified.
 
-## Original Linux kernel README
-[Click here](README)
+## Build
+
+Use Bash with Python 3, LLVM with SPARC support, Android Clang r383902,
+AArch64 GNU binutils, GCC, make, bc, bison, flex, cpio and OpenSSL
+development headers. Put the Clang toolchain’s `bin` first on `PATH`.
+
+```bash
+out="$PWD/out"
+# Keep the stock module release string in Git checkouts.
+touch .scmversion
+python3 -B firmware/f21-gsl3680/build.py "$out/touch"
+args=(O="$out" CONFIG_EXTRA_FIRMWARE_DIR="$out/touch" ARCH=arm64
+      CROSS_COMPILE=aarch64-linux-gnu-
+      CLANG_TRIPLE=aarch64-linux-gnu- CC=clang LD=ld.lld AR=llvm-ar
+      NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip)
+make "${args[@]}" k61v1_64_bsp_defconfig
+bash scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" \
+    arch/arm64/configs/duoqin_f21pro.config
+make "${args[@]}" olddefconfig
+make "${args[@]}" -j"$(nproc)" Image.gz dtbs
+make "${args[@]}" -j"$(nproc)" modules
+```
+
+The kernel image is `out/arch/arm64/boot/Image.gz`. It needs a compatible
+Android boot image and device tree before flashing.
