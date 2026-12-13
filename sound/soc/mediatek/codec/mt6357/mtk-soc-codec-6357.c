@@ -3638,6 +3638,7 @@ static int Speaker_Amp_Set(struct snd_kcontrol *kcontrol,
 	}
 	return 0;
 }
+#if !IS_ENABLED(CONFIG_SND_SOC_AW87XXX)
 static void Ext_Speaker_Amp_Change(bool enable)
 {
 	pr_debug("%s(), enable %d\n", __func__, enable);
@@ -3653,6 +3654,7 @@ static void Ext_Speaker_Amp_Change(bool enable)
 		udelay(500);
 	}
 }
+#endif
 static int Ext_Speaker_Amp_Get(struct snd_kcontrol *kcontrol,
 			       struct snd_ctl_elem_value *ucontrol)
 {
@@ -3667,6 +3669,28 @@ static int Ext_Speaker_Amp_Set(struct snd_kcontrol *kcontrol,
 {
 	pr_debug("%s() gain = %ld\n ", __func__,
 		 ucontrol->value.integer.value[0]);
+#if IS_ENABLED(CONFIG_SND_SOC_AW87XXX)
+	/* Stock F21 uses the receiver selector to choose the Awinic profile. */
+	if (ucontrol->value.integer.value[0]) {
+		if (mCodec_data->mAudio_Ana_DevicePower
+			[AUDIO_ANALOG_DEVICE_RECEIVER_SPEAKER_SWITCH] == 1) {
+			aw87xxx_set_profile(0, "Receiver");
+			usleep_range(5000, 10000);
+		} else {
+			aw87xxx_set_profile(0, "Music");
+			udelay(500);
+		}
+		usleep_range(5000, 10000);
+		mCodec_data->mAudio_Ana_DevicePower
+			[AUDIO_ANALOG_DEVICE_OUT_EXTSPKAMP] =
+			ucontrol->value.integer.value[0];
+	} else {
+		mCodec_data->mAudio_Ana_DevicePower
+			[AUDIO_ANALOG_DEVICE_OUT_EXTSPKAMP] = 0;
+		aw87xxx_set_profile(0, "Off");
+		udelay(500);
+	}
+#else
 	if (ucontrol->value.integer.value[0]) {
 /*AKITA-5 M8 audio bring up begin */
 #ifdef SND_SOC_AW87519
@@ -3688,9 +3712,9 @@ static int Ext_Speaker_Amp_Set(struct snd_kcontrol *kcontrol,
 		aw87519_amp_rch_off();
 #endif
 /*AKITA-5 - end */
-
 		Ext_Speaker_Amp_Change(false);
 	}
+#endif
 	return 0;
 }
 static void Receiver_Speaker_Switch_Change(bool enable)
@@ -5900,6 +5924,13 @@ static int mt6357_component_probe(struct snd_soc_component *component)
 				   ARRAY_SIZE(mt6357_pmic_Test_controls));
 	snd_soc_add_component_controls(component, Audio_snd_auxadc_controls,
 				   ARRAY_SIZE(Audio_snd_auxadc_controls));
+#if IS_ENABLED(CONFIG_SND_SOC_AW87XXX)
+	ret = aw87xxx_add_codec_controls(component);
+	if (ret < 0) {
+		pr_err("%s: Awinic control registration failed: %d\n", __func__, ret);
+		return ret;
+	}
+#endif
 	/* here to set  private data */
 	mCodec_data = kzalloc(sizeof(struct mt6357_codec_priv), GFP_KERNEL);
 	if (!mCodec_data) {

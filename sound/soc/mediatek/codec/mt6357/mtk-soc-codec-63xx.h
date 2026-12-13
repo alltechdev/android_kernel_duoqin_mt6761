@@ -60,4 +60,10 @@ extern unsigned char aw87519_amp_rch_off(void);
 #endif
 /*AKITA-5 - end */
 
+#if IS_ENABLED(CONFIG_SND_SOC_AW87XXX)
+/* sound/soc/codecs/aw87xxx */
+extern int aw87xxx_set_profile(int dev_index, char *profile);
+extern int aw87xxx_add_codec_controls(void *codec);
+#endif
+
 #endif
