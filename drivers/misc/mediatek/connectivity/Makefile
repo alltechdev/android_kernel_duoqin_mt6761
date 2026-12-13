@@ -86,9 +86,12 @@ ifneq ($(KERNELRELEASE),)
         obj-y += wlan_drv_gen4m/
     else
         # F21 Pro connectivity modules
+        export CONFIG_MTK_COMBO_WIFI_HIF=axi
         export MTK_COMBO_CHIP=CONNAC
+        export WLAN_CHIP_ID=6765
         export MTK_ANDROID_WMT=y
         export MTK_ANDROID_EMI=y
+        export MTK_WLAN_SERVICE=yes
         # WMT uses the SoC platform, independently of the WLAN chip family.
         ifeq ($(CONFIG_MACH_MT6761),y)
         export TARGET_BOARD_PLATFORM_WMT=mt6761
@@ -97,6 +100,7 @@ ifneq ($(KERNELRELEASE),)
         endif
         obj-y += wmt/
         obj-$(CONFIG_MTK_COMBO_WIFI) += wlan/adaptor/
+        obj-$(CONFIG_MTK_COMBO_WIFI) += wlan/gen4m/
         obj-$(CONFIG_MTK_COMBO_BT) += bt/
         obj-$(CONFIG_MTK_COMBO_GPS) += gps/
     endif
