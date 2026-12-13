@@ -432,7 +432,14 @@ static void disp_pwm_set_enabled(struct cmdqRecStruct *cmdq,
  */
 static int disp_pwm_level_remap(enum disp_pwm_id_t id, int level_1024)
 {
-	return level_1024;
+	/* The supplied F21 image offsets positive levels before its maximum
+	 * clamp. Use the actual 32-bit wrap semantics without signed overflow.
+	 */
+	u32 adjusted = (u32)level_1024;
+
+	if (level_1024 > 0)
+		adjusted += 20U;
+	return (s32)adjusted;
 }
 
 #define LOGBUFFERSIZE 384
@@ -592,12 +599,11 @@ int disp_pwm_set_backlight_cmdq(enum disp_pwm_id_t id,
 		}
 
 		max_level_1024 = disp_pwm_get_max_backlight(id);
+		level_1024 = disp_pwm_level_remap(id, level_1024);
 		if (level_1024 > max_level_1024)
 			level_1024 = max_level_1024;
 		else if (level_1024 < 0)
 			level_1024 = 0;
-
-		level_1024 = disp_pwm_level_remap(id, level_1024);
 
 		reg_base = pwm_get_reg_base(id);
 
