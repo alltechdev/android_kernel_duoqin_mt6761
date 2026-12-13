@@ -279,6 +279,29 @@ static inline int mt6370_pmu_reg_test_bit(
 	return 0;
 }
 
+/* Called under fled_lock. Channel indices and FLEDEN bits run in reverse. */
+static int mt6370_fled_disable(struct mt6370_pmu_fled_data *fi, bool both)
+{
+	u8 remaining = both ? 0 : mt6370_fled_on & ~BIT(fi->id);
+	u8 mask = MT6370_FLEDCS_EN_MASK;
+	int ret;
+
+	if (!both)
+		mask = fi->id == MT6370_FLED1 ? MT6370_FLEDCS1_MASK :
+					       MT6370_FLEDCS2_MASK;
+	if (!remaining)
+		mask |= MT6370_TORCH_EN_MASK | MT6370_STROBE_EN_MASK;
+
+	ret = mt6370_pmu_reg_clr_bit(fi->chip, MT6370_PMU_REG_FLEDEN, mask);
+	if (ret < 0)
+		return ret;
+
+	mt6370_fled_on = remaining;
+	if (!remaining)
+		mt6370_global_mode = FLASHLIGHT_MODE_OFF;
+	return 0;
+}
+
 static int mt6370_fled_set_mode(struct rt_fled_dev *info,
 					enum flashlight_mode mode)
 {
@@ -347,16 +370,7 @@ static int mt6370_fled_set_mode(struct rt_fled_dev *info,
 			mt6370_fled_on |= 1 << MT6370_FLED2;
 		break;
 	case FLASHLIGHT_MODE_OFF:
-		ret = mt6370_pmu_reg_clr_bit(fi->chip,
-				MT6370_PMU_REG_FLEDEN,
-				fi->id == MT6370_FLED1 ? 0x02 : 0x01);
-		dev_info(fi->dev, "set to off mode\n");
-		if (fi->id == MT6370_FLED1)
-			mt6370_fled_on &= ~(1 << MT6370_FLED1);
-		if (fi->id == MT6370_FLED2)
-			mt6370_fled_on &= ~(1 << MT6370_FLED2);
-		if (mt6370_fled_on == 0)
-			mt6370_global_mode = mode;
+		ret = mt6370_fled_disable(fi, false);
 		break;
 	case FLASHLIGHT_MODE_DUAL_FLASH:
 		if (fi->id == MT6370_FLED2)
@@ -404,12 +418,7 @@ static int mt6370_fled_set_mode(struct rt_fled_dev *info,
 	case FLASHLIGHT_MODE_DUAL_OFF:
 		if (fi->id == MT6370_FLED2)
 			goto out;
-		ret = mt6370_pmu_reg_clr_bit(fi->chip, MT6370_PMU_REG_FLEDEN,
-					 BIT(MT6370_FLED1) | BIT(MT6370_FLED2));
-		if (ret < 0)
-			break;
-		mt6370_fled_on = 0;
-		mt6370_global_mode = FLASHLIGHT_MODE_OFF;
+		ret = mt6370_fled_disable(fi, true);
 		break;
 	default:
 		mutex_unlock(&fled_lock);
