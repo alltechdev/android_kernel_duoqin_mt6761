@@ -312,7 +312,8 @@ static const u32 vsim2_idx[] = {
 };
 
 static const u32 vibr_idx[] = {
-	0, 1, 2, 4, 5, 9, 11, 13,
+	/* Voltage selectors from the F21 Pro stock regulator table. */
+	0, 1, 2, 4, 9, 10, 11, 13,
 };
 
 static const u32 vusb33_idx[] = {
