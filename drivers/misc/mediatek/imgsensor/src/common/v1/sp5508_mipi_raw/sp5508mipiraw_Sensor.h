@@ -32,7 +32,6 @@ typedef enum {
 	IMGSENSOR_MODE_VIDEO,
 	IMGSENSOR_MODE_HIGH_SPEED_VIDEO,
 	IMGSENSOR_MODE_SLIM_VIDEO,
-	IMGSENSOR_MODE_CUSTOM1,
 } IMGSENSOR_MODE;
 
 typedef struct imgsensor_mode_struct {
@@ -107,8 +106,6 @@ typedef struct imgsensor_info_struct {
 	hs_video;    //high speed video scenario relative information
 	imgsensor_mode_struct
 	slim_video;    //slim video for VT scenario relative information
-	imgsensor_mode_struct
-	custom1;  //custom1 for stereo relative information    //modify dualcam IDLHLYE-99 by wei.miao@reallytek.com 180629
 	kal_uint8
 	ae_shut_delay_frame;    //shutter delay frame for AE cycle
 	kal_uint8
@@ -131,8 +128,6 @@ typedef struct imgsensor_info_struct {
 	hs_video_delay_frame;    //enter high speed video  delay frame num
 	kal_uint8
 	slim_video_delay_frame;    //enter slim video delay frame num
-
-	kal_uint8 custom1_delay_frame; //enter custom1 delay frame num    //modify dualcam IDLHLYE-99 by wei.miao@reallytek.com 180629
 
 	kal_uint8
 	margin;                //sensor framelength & shutter margin

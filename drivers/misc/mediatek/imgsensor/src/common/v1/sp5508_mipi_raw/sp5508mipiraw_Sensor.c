@@ -54,7 +54,6 @@ static DEFINE_SPINLOCK(imgsensor_drv_lock);
 	.grabwindow_width = SP5508_WIDTH, \
 	.grabwindow_height = SP5508_HEIGHT, \
 	.mipi_data_lp2hs_settle_dc = 0x17, \
-	.mipi_pixel_rate = SP5508_PCLK, \
 	.max_framerate = (fps), \
 }
 
@@ -68,15 +67,13 @@ static imgsensor_info_struct imgsensor_info = {
 	.normal_video = SP5508_MODE(SP5508_FRAMELENGTH, 300),
 	.hs_video = SP5508_MODE(SP5508_FRAMELENGTH, 300),
 	.slim_video = SP5508_MODE(SP5508_FRAMELENGTH, 300),
-	.custom1 = SP5508_MODE(SP5508_FRAMELENGTH, 300),
 
 	.margin = 12,
-	.min_shutter = 2,
+	.min_shutter = 8,
 	.max_frame_length = 0x7fff,
 	.ae_shut_delay_frame = 0,
 	.ae_sensor_gain_delay_frame = 0,
 	.ae_ispGain_delay_frame = 2,
-	.frame_time_delay_frame = 1,
 	.ihdr_support = 0,
 	.ihdr_le_firstline = 0,
 	.sensor_mode_num = 5,
@@ -86,7 +83,6 @@ static imgsensor_info_struct imgsensor_info = {
 	.video_delay_frame = 2,
 	.hs_video_delay_frame = 2,
 	.slim_video_delay_frame = 2,
-	.custom1_delay_frame = 2,
 
 	.isp_driving_current = ISP_DRIVING_8MA,
 	.sensor_interface_type = SENSOR_INTERFACE_TYPE_MIPI,
@@ -120,13 +116,12 @@ static imgsensor_struct imgsensor = {
 	SP5508_WIDTH, SP5508_HEIGHT, 0, 0, SP5508_WIDTH, SP5508_HEIGHT, \
 	0, 0, SP5508_WIDTH, SP5508_HEIGHT }
 
-static struct SENSOR_WINSIZE_INFO_STRUCT imgsensor_winsize_info[6] = {
+static struct SENSOR_WINSIZE_INFO_STRUCT imgsensor_winsize_info[] = {
 	SP5508_WINSIZE,	/* preview */
 	SP5508_WINSIZE,	/* capture */
 	SP5508_WINSIZE,	/* video */
 	SP5508_WINSIZE,	/* high speed video */
 	SP5508_WINSIZE,	/* slim video */
-	SP5508_WINSIZE,	/* custom1 */
 };
 
 static kal_uint16 read_cmos_sensor(kal_uint32 addr)
@@ -195,10 +190,14 @@ static void set_max_framerate(UINT16 framerate, kal_bool min_framelength_en)
  * shutter (P1:0x0e/0x0f); with auto flicker the frame rate is pulled to
  * 29.6/14.6 fps through the dummy lines, like the vendor driver.
  */
-static void set_shutter(kal_uint32 shutter)
+static void set_shutter(kal_uint16 shutter)
 {
 	unsigned long flags;
 	kal_uint16 realtime_fps = 0;
+	kal_uint16 applied;
+
+	if (shutter < imgsensor_info.min_shutter)
+		shutter = imgsensor_info.min_shutter;
 
 	spin_lock_irqsave(&imgsensor_drv_lock, flags);
 	imgsensor.shutter = shutter;
@@ -230,7 +229,7 @@ static void set_shutter(kal_uint32 shutter)
 		}
 	}
 
-	write_cmos_sensor(0xfd, 0x01);
+	/* Initialization and mode entry leave page 1 selected. */
 	write_cmos_sensor(0x0e, (imgsensor.frame_length >> 8) & 0xFF);
 	write_cmos_sensor(0x0f, imgsensor.frame_length & 0xFF);
 
@@ -240,18 +239,11 @@ write_shutter:
 	write_cmos_sensor(0x04, shutter & 0xFF);
 	write_cmos_sensor(0x01, 0x01);
 
-	LOG_INF("shutter = %d, framelength = %d\n", shutter,
-		imgsensor.frame_length);
-}
-
-static void set_shutter_frame_length(kal_uint16 shutter,
-				     kal_uint16 target_frame_length)
-{
-	spin_lock(&imgsensor_drv_lock);
-	if (target_frame_length > imgsensor.min_frame_length)
-		imgsensor.min_frame_length = target_frame_length;
-	spin_unlock(&imgsensor_drv_lock);
-	set_shutter(shutter);
+	/* The F21 reads both exposure bytes after latching the update. */
+	applied = read_cmos_sensor(0x03) << 8;
+	applied |= read_cmos_sensor(0x04);
+	LOG_INF("shutter = %u, readback = %u, framelength = %u\n",
+		shutter, applied, imgsensor.frame_length);
 }
 
 /* analog gain P1:0x24, 0x10 = 1x (MTK base gain 0x40), max 0xf8 */
@@ -414,11 +406,6 @@ static void hs_video_setting(void)
 }
 
 static void slim_video_setting(void)
-{
-	sensor_stream_on();
-}
-
-static void custom1_setting(void)
 {
 	sensor_stream_on();
 }
@@ -629,17 +616,17 @@ static kal_uint32 capture(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT
 
 	spin_lock(&imgsensor_drv_lock);
 	imgsensor.sensor_mode = IMGSENSOR_MODE_CAPTURE;
-	if (imgsensor.current_fps ==
-	    imgsensor_info.cap1.max_framerate) {//PIP capture: 24fps for less than 13M, 20fps for 16M,15fps for 20M
+	/*
+	 * F21 capture selects the 3988-line period for the 300 request.
+	 * The selector is the nominal request, not the effective rate.
+	 */
+	if (imgsensor.current_fps == imgsensor_info.cap.max_framerate) {
 		imgsensor.pclk = imgsensor_info.cap1.pclk;
 		imgsensor.line_length = imgsensor_info.cap1.linelength;
 		imgsensor.frame_length = imgsensor_info.cap1.framelength;
 		imgsensor.min_frame_length = imgsensor_info.cap1.framelength;
 		imgsensor.autoflicker_en = KAL_FALSE;
 	} else {
-		if (imgsensor.current_fps != imgsensor_info.cap.max_framerate)
-			LOG_INF("Warning: current_fps %d fps is not support, so use cap1's setting: %d fps!\n",
-				imgsensor.current_fps, imgsensor_info.cap1.max_framerate / 10);
 		imgsensor.pclk = imgsensor_info.cap.pclk;
 		imgsensor.line_length = imgsensor_info.cap.linelength;
 		imgsensor.frame_length = imgsensor_info.cap.framelength;
@@ -716,24 +703,6 @@ static kal_uint32 slim_video(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT
 	return ERROR_NONE;
 }    /*    slim_video     */
 
-static kal_uint32 custom1(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT
-			  *image_window,
-			  MSDK_SENSOR_CONFIG_STRUCT *sensor_config_data)
-{
-	LOG_INF("E cur fps: %d\n", imgsensor.current_fps);
-	spin_lock(&imgsensor_drv_lock);
-	imgsensor.sensor_mode = IMGSENSOR_MODE_CUSTOM1;
-	imgsensor.pclk = imgsensor_info.custom1.pclk;
-	imgsensor.line_length = imgsensor_info.custom1.linelength;
-	imgsensor.frame_length = imgsensor_info.custom1.framelength;
-	imgsensor.min_frame_length = imgsensor_info.custom1.framelength;
-	imgsensor.autoflicker_en = KAL_FALSE;
-	spin_unlock(&imgsensor_drv_lock);
-	custom1_setting();
-	//mdelay(10);
-	return ERROR_NONE;
-}
-
 static kal_uint32 get_resolution(
 	MSDK_SENSOR_RESOLUTION_INFO_STRUCT *sensor_resolution)
 {
@@ -763,11 +732,6 @@ static kal_uint32 get_resolution(
 		imgsensor_info.slim_video.grabwindow_width;
 	sensor_resolution->SensorSlimVideoHeight     =
 		imgsensor_info.slim_video.grabwindow_height;
-
-	sensor_resolution->SensorCustom1Width  =
-		imgsensor_info.custom1.grabwindow_width;
-	sensor_resolution->SensorCustom1Height     =
-		imgsensor_info.custom1.grabwindow_height;
 
 	return ERROR_NONE;
 }    /*    get_resolution    */
@@ -802,6 +766,7 @@ static kal_uint32 get_info(enum MSDK_SCENARIO_ID_ENUM
 	sensor_info->SensorOutputDataFormat =
 		imgsensor_info.sensor_output_dataformat;
 
+	/* F21 reports five scenarios and leaves the frame-time delay unset. */
 	sensor_info->CaptureDelayFrame = imgsensor_info.cap_delay_frame;
 	sensor_info->PreviewDelayFrame = imgsensor_info.pre_delay_frame;
 	sensor_info->VideoDelayFrame = imgsensor_info.video_delay_frame;
@@ -809,8 +774,6 @@ static kal_uint32 get_info(enum MSDK_SCENARIO_ID_ENUM
 		imgsensor_info.hs_video_delay_frame;
 	sensor_info->SlimVideoDelayFrame =
 		imgsensor_info.slim_video_delay_frame;
-	sensor_info->Custom1DelayFrame =
-		imgsensor_info.custom1_delay_frame; //modify dualcam IDLHLYE-99 by wei.miao@reallytek.com 180629
 
 	sensor_info->SensorMasterClockSwitch = 0; /* not use */
 	sensor_info->SensorDrivingCurrent =
@@ -822,8 +785,6 @@ static kal_uint32 get_info(enum MSDK_SCENARIO_ID_ENUM
 		imgsensor_info.ae_sensor_gain_delay_frame;    /* The frame of setting sensor gain */
 	sensor_info->AEISPGainDelayFrame =
 		imgsensor_info.ae_ispGain_delay_frame;
-	sensor_info->FrameTimeDelayFrame =
-		imgsensor_info.frame_time_delay_frame; /*  The delay frame of setting frame length   */     //modify dualcam IDLHLYE-99 by wei.miao@reallytek.com 180629
 	sensor_info->IHDR_Support = imgsensor_info.ihdr_support;
 	sensor_info->IHDR_LE_FirstLine =
 		imgsensor_info.ihdr_le_firstline;
@@ -887,13 +848,6 @@ static kal_uint32 get_info(enum MSDK_SCENARIO_ID_ENUM
 			imgsensor_info.slim_video.mipi_data_lp2hs_settle_dc;
 
 		break;
-	case MSDK_SCENARIO_ID_CUSTOM1:
-		sensor_info->SensorGrabStartX = imgsensor_info.custom1.startx;
-		sensor_info->SensorGrabStartY = imgsensor_info.custom1.starty;
-		sensor_info->MIPIDataLowPwr2HighSpeedSettleDelayCount =
-			imgsensor_info.custom1.mipi_data_lp2hs_settle_dc;
-
-		break;
 	default:
 		sensor_info->SensorGrabStartX = imgsensor_info.pre.startx;
 		sensor_info->SensorGrabStartY = imgsensor_info.pre.starty;
@@ -931,10 +885,8 @@ static kal_uint32 control(enum MSDK_SCENARIO_ID_ENUM scenario_id,
 	case MSDK_SCENARIO_ID_SLIM_VIDEO:
 		slim_video(image_window, sensor_config_data);
 		break;
-	case MSDK_SCENARIO_ID_CUSTOM1:
-		custom1(image_window, sensor_config_data); // custom1
-		break;
 	default:
+		/* Only five modes. Stock starts preview and reports invalid IDs. */
 		LOG_INF("Error ScenarioId setting");
 		preview(image_window, sensor_config_data);
 		return ERROR_INVALID_SCENARIO_ID;
@@ -1055,21 +1007,6 @@ static kal_uint32 set_max_framerate_by_scenario(
 		spin_unlock(&imgsensor_drv_lock);
 		set_dummy();
 		break;
-	case MSDK_SCENARIO_ID_CUSTOM1:
-		frame_length = imgsensor_info.custom1.pclk / framerate * 10 /
-			       imgsensor_info.custom1.linelength;
-		spin_lock(&imgsensor_drv_lock);
-		imgsensor.dummy_line = (frame_length >
-					imgsensor_info.custom1.framelength) ? (frame_length -
-							imgsensor_info.custom1.framelength) : 0;
-		if (imgsensor.dummy_line < 0)
-			imgsensor.dummy_line = 0;
-		imgsensor.frame_length = imgsensor_info.custom1.framelength +
-					 imgsensor.dummy_line;
-		imgsensor.min_frame_length = imgsensor.frame_length;
-		spin_unlock(&imgsensor_drv_lock);
-		set_dummy();
-		break;
 	default:  //coding with  preview scenario by default
 		frame_length = imgsensor_info.pre.pclk / framerate * 10 /
 			       imgsensor_info.pre.linelength;
@@ -1111,9 +1048,6 @@ static kal_uint32 get_default_framerate_by_scenario(
 	case MSDK_SCENARIO_ID_SLIM_VIDEO:
 		*framerate = imgsensor_info.slim_video.max_framerate;
 		break;
-	case MSDK_SCENARIO_ID_CUSTOM1:
-		*framerate = imgsensor_info.custom1.max_framerate;
-		break;
 	default:
 		break;
 	}
@@ -1138,18 +1072,21 @@ static kal_uint32 set_test_pattern_mode(kal_bool enable)
 	return ERROR_NONE;
 }
 
-static kal_uint32 streaming_control(kal_bool enable)
+static const imgsensor_mode_struct *sp5508_rate_mode(u64 scenario)
 {
-	LOG_INF("streaming_enable(0=Sw Standby,1=streaming): %d\n",
-		enable);
-	/*
-		if (enable)
-			write_cmos_sensor(0x3f, 0x91);
-		else
-			write_cmos_sensor(0x3f, 0x00);
-			mdelay(10);
-	*/
-	return ERROR_NONE;
+	switch (scenario) {
+	case MSDK_SCENARIO_ID_CAMERA_CAPTURE_JPEG:
+		return &imgsensor_info.cap;
+	case MSDK_SCENARIO_ID_VIDEO_PREVIEW:
+		return &imgsensor_info.normal_video;
+	case MSDK_SCENARIO_ID_HIGH_SPEED_VIDEO:
+		return &imgsensor_info.hs_video;
+	case MSDK_SCENARIO_ID_SLIM_VIDEO:
+		return &imgsensor_info.slim_video;
+	case MSDK_SCENARIO_ID_CAMERA_PREVIEW:
+	default:
+		return &imgsensor_info.pre;
+	}
 }
 
 static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM
@@ -1269,16 +1206,13 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM
 			memcpy((void *)wininfo, (void *)&imgsensor_winsize_info[4],
 			       sizeof(struct SENSOR_WINSIZE_INFO_STRUCT));
 			break;
-		case MSDK_SCENARIO_ID_CUSTOM1:
-			memcpy((void *)wininfo, (void *)&imgsensor_winsize_info[5],
-			       sizeof(struct SENSOR_WINSIZE_INFO_STRUCT));
-			break;
 		case MSDK_SCENARIO_ID_CAMERA_PREVIEW:
 		default:
 			memcpy((void *)wininfo, (void *)&imgsensor_winsize_info[0],
 			       sizeof(struct SENSOR_WINSIZE_INFO_STRUCT));
 			break;
 		}
+		break;
 	case SENSOR_FEATURE_SET_IHDR_SHUTTER_GAIN:
 		LOG_INF("SENSOR_SET_SENSOR_IHDR LE=%d, SE=%d, Gain=%d\n",
 			(UINT16) *feature_data, (UINT16) *(feature_data + 1),
@@ -1286,98 +1220,39 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM
 		break;
 
 	case SENSOR_FEATURE_GET_PIXEL_RATE:
-		switch (*feature_data) {
-		case MSDK_SCENARIO_ID_CAMERA_CAPTURE_JPEG:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				(imgsensor_info.cap.pclk /
-				 (imgsensor_info.cap.linelength - 80)) *
-				imgsensor_info.cap.grabwindow_width;
+	case SENSOR_FEATURE_GET_MIPI_PIXEL_RATE: {
+		const imgsensor_mode_struct *mode =
+			sp5508_rate_mode(feature_data[0]);
+		MUINT32 *rate = (MUINT32 *)(uintptr_t)feature_data[1];
 
-			break;
-		case MSDK_SCENARIO_ID_VIDEO_PREVIEW:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				(imgsensor_info.normal_video.pclk /
-				 (imgsensor_info.normal_video.linelength - 80)) *
-				imgsensor_info.normal_video.grabwindow_width;
-
-			break;
-		case MSDK_SCENARIO_ID_HIGH_SPEED_VIDEO:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				(imgsensor_info.hs_video.pclk /
-				 (imgsensor_info.hs_video.linelength - 80)) *
-				imgsensor_info.hs_video.grabwindow_width;
-
-			break;
-		case MSDK_SCENARIO_ID_SLIM_VIDEO:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				(imgsensor_info.slim_video.pclk /
-				 (imgsensor_info.slim_video.linelength - 80)) *
-				imgsensor_info.slim_video.grabwindow_width;
-
-			break;
-		case MSDK_SCENARIO_ID_CUSTOM1:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				(imgsensor_info.custom1.pclk /
-				 (imgsensor_info.custom1.linelength - 80)) *
-				imgsensor_info.custom1.grabwindow_width;
-
-			break;
-		case MSDK_SCENARIO_ID_CAMERA_PREVIEW:
-		default:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				(imgsensor_info.pre.pclk /
-				 (imgsensor_info.pre.linelength - 80)) *
-				imgsensor_info.pre.grabwindow_width;
-			break;
-		}
+		/*
+		 * PCLK times the sensor rows. It is not a CSI-2 pixel rate.
+		 * Stock SP5508 leaves the caller's result untouched when no
+		 * link rate is specified. The MTK ioctl initializes it to 0.
+		 */
+		if (feature_id == SENSOR_FEATURE_GET_PIXEL_RATE)
+			*rate = (mode->pclk / (mode->linelength - 80)) *
+				mode->grabwindow_width;
+		else if (mode->mipi_pixel_rate)
+			*rate = mode->mipi_pixel_rate;
 		break;
-
-	case SENSOR_FEATURE_GET_MIPI_PIXEL_RATE:
-
-		switch (*feature_data) {
-		case MSDK_SCENARIO_ID_CAMERA_CAPTURE_JPEG:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				imgsensor_info.cap.mipi_pixel_rate;
-			break;
-		case MSDK_SCENARIO_ID_VIDEO_PREVIEW:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				imgsensor_info.normal_video.mipi_pixel_rate;
-			break;
-		case MSDK_SCENARIO_ID_HIGH_SPEED_VIDEO:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				imgsensor_info.hs_video.mipi_pixel_rate;
-			break;
-		case MSDK_SCENARIO_ID_SLIM_VIDEO:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				imgsensor_info.slim_video.mipi_pixel_rate;
-			break;
-		case MSDK_SCENARIO_ID_CUSTOM1:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				imgsensor_info.custom1.mipi_pixel_rate;
-			break;
-		case MSDK_SCENARIO_ID_CAMERA_PREVIEW:
-		default:
-			*(MUINT32 *)(uintptr_t)(*(feature_data + 1)) =
-				imgsensor_info.pre.mipi_pixel_rate;
-			break;
-		}
-		break;
+	}
+	/*
+	 * F21 SP5508 starts streaming at mode entry. Stock dispatches
+	 * these optional requests directly to the common return path.
+	 * Keep diagnostics for HAL requests, but leave exposure and the
+	 * frame minimum under SET_ESHUTTER and scenario rate control.
+	 */
 	case SENSOR_FEATURE_SET_SHUTTER_FRAME_TIME:
 		LOG_INF("SENSOR_FEATURE_SET_SHUTTER_FRAME_TIME shutter :%d framelen :%d\n",
 			(UINT16)*feature_data, (UINT16) *(feature_data + 1));
-		set_shutter_frame_length((UINT16)*feature_data,
-					 (UINT16) *(feature_data + 1));
 		break;
 	case SENSOR_FEATURE_SET_STREAMING_SUSPEND:
 		LOG_INF("SENSOR_FEATURE_SET_STREAMING_SUSPEND\n");
-		streaming_control(KAL_FALSE);
 		break;
 	case SENSOR_FEATURE_SET_STREAMING_RESUME:
 		LOG_INF("SENSOR_FEATURE_SET_STREAMING_RESUME, shutter:%llu\n",
 			*feature_data);
-		if (*feature_data != 0)
-			set_shutter(*feature_data);
-		streaming_control(KAL_TRUE);
 		break;
 
 	default:
