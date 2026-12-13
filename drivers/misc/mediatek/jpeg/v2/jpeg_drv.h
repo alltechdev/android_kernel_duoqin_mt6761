@@ -569,10 +569,12 @@ struct JPEG_ENC_DRV_IN {
 	unsigned int totalEncDU;
 	unsigned int dstBufAddrOffset;
 	unsigned int dstBufAddrOffsetMask;
+#ifndef CONFIG_F21_JPEG_MVA
 	int srcFd;
 	int srcFd2;
 	int dstFd;
 	unsigned int memHeight;
+#endif
 };
 
 

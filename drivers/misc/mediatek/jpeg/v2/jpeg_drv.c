@@ -202,7 +202,10 @@ static unsigned int cshot_spec_dts;
 /* Support QoS */
 struct mtk_pm_qos_request jpgenc_qos_request;
 
+#ifndef CONFIG_F21_JPEG_MVA
 static struct ion_client *g_jpeg_ion_client;
+#endif
+
 
 
 /* ========================================== */
@@ -974,6 +977,9 @@ static int jpeg_enc_ioctl(unsigned int cmd, unsigned long arg,
 		}
 
 		/* copy input parameters */
+#ifdef CONFIG_F21_JPEG_MVA
+		BUILD_BUG_ON(sizeof(struct JPEG_ENC_DRV_IN) != 64);
+#endif
 		if (copy_from_user(&cfgEnc, (void *)arg,
 				 sizeof(struct JPEG_ENC_DRV_IN))) {
 			JPEG_MSG("[JPGDRV]Encoder : Copy from user error\n");
@@ -1053,6 +1059,12 @@ static int jpeg_enc_ioctl(unsigned int cmd, unsigned long arg,
 		}
 
 		/* 2. set src buffer info */
+#ifdef CONFIG_F21_JPEG_MVA
+		ret = jpeg_drv_enc_set_src_buf(cfgEnc.encFormat,
+					       cfgEnc.imgStride, cfgEnc.memStride,
+					       cfgEnc.srcBufferAddr,
+					       cfgEnc.srcChromaAddr);
+#else
 		JPEG_MSG("[JPEGDRV]SRC_BUF: addr %x, %x, stride %x, %x fd %d %d!!\n",
 			 cfgEnc.srcBufferAddr,
 			 cfgEnc.srcChromaAddr,
@@ -1069,6 +1081,7 @@ static int jpeg_enc_ioctl(unsigned int cmd, unsigned long arg,
 					     cfgEnc.memHeight,
 					     cfgEnc.srcFd,
 					     cfgEnc.srcFd2);
+#endif
 		if (ret == 0) {
 			JPEG_MSG("[JPGDRV]Enc set srouce buffer failed\n");
 			return -EFAULT;
@@ -1081,6 +1094,12 @@ static int jpeg_enc_ioctl(unsigned int cmd, unsigned long arg,
 		/* } */
 
 		/* 3. set dst buffer info */
+#ifdef CONFIG_F21_JPEG_MVA
+		ret = jpeg_drv_enc_set_dst_buff(cfgEnc.dstBufferAddr,
+						cfgEnc.dstBufferSize,
+						cfgEnc.dstBufAddrOffset,
+						cfgEnc.dstBufAddrOffsetMask);
+#else
 		JPEG_MSG("[JPGDRV]DST_BUF: addr:%x, size:%x, ofs:%x, mask:%x Fd 0x%x\n",
 			 cfgEnc.dstBufferAddr,
 			 cfgEnc.dstBufferSize,
@@ -1095,6 +1114,7 @@ static int jpeg_enc_ioctl(unsigned int cmd, unsigned long arg,
 					      cfgEnc.dstBufferSize,
 					      cfgEnc.dstBufAddrOffset,
 					      cfgEnc.dstBufAddrOffsetMask);
+#endif
 		if (ret == 0) {
 			JPEG_MSG("[JPGDRV]Enc set dst buffer failed\n");
 			return -EFAULT;
@@ -1910,10 +1930,12 @@ static int __init jpeg_init(void)
 	Driver_Open_Count = 0;
 	jpeg_drv_enc_prepare_bw_request();
 
+#ifndef CONFIG_F21_JPEG_MVA
 	if (!g_jpeg_ion_client && g_ion_device) {
 		JPEG_MSG("create ion client\n");
 		g_jpeg_ion_client = ion_client_create(g_ion_device, "jpegenc");
 	}
+#endif
 
 	return 0;
 }
@@ -1950,9 +1972,11 @@ static void __exit jpeg_exit(void)
 #endif
 	jpegenc_drv_enc_remove_bw_request();
 
+#ifndef CONFIG_F21_JPEG_MVA
 	if (g_jpeg_ion_client)
 		ion_client_destroy(g_jpeg_ion_client);
 	g_jpeg_ion_client = NULL;
+#endif
 	JPEG_MSG("%s -\n", __func__);
 }
 module_init(jpeg_init);

@@ -31,6 +31,7 @@
 
 unsigned int _jpeg_enc_int_status;
 
+#ifndef CONFIG_F21_JPEG_MVA
 static struct ion_handle *jpeg_ion_import_handle(struct ion_client *client, int fd)
 {
 	struct ion_handle *handle = NULL;
@@ -109,6 +110,7 @@ static void jpeg_ion_free_handle(struct ion_client *client, struct ion_handle *h
 
 	JPEG_MSG("free ion handle 0x%p\n", handle);
 }
+#endif
 int jpeg_isr_enc_lisr(void)
 {
 	unsigned int tmp, tmp1;
@@ -155,6 +157,13 @@ unsigned int jpeg_drv_enc_set_src_image(
 
 
 
+#ifdef CONFIG_F21_JPEG_MVA
+unsigned int jpeg_drv_enc_set_src_buf(unsigned int yuv_format,
+		unsigned int img_stride, unsigned int mem_stride,
+		unsigned int srcAddr, unsigned int srcAddr_C)
+{
+	unsigned int ret = 1;
+#else
 unsigned int jpeg_drv_enc_set_src_buf(struct ion_client *pIonClient,
 	unsigned int yuv_format, unsigned int img_stride,
 	 unsigned int mem_stride, unsigned int mem_height,
@@ -166,6 +175,7 @@ unsigned int jpeg_drv_enc_set_src_buf(struct ion_client *pIonClient,
 	unsigned int bufSize = 0;
 	struct ion_handle *handle = NULL;
 
+#endif
 	if (yuv_format == 0x00 || yuv_format == 0x01) {
 		if ((mem_stride & 0x1f) || (img_stride & 0x1f)) {
 			JPEG_MSG
@@ -175,6 +185,7 @@ unsigned int jpeg_drv_enc_set_src_buf(struct ion_client *pIonClient,
 		}
 	}
 
+#ifndef CONFIG_F21_JPEG_MVA
 	if (yuv_format == YUYV || yuv_format == YVYU) {
 		handle = jpeg_ion_import_handle(pIonClient, srcFd);
 		if (handle == NULL) {
@@ -224,6 +235,7 @@ unsigned int jpeg_drv_enc_set_src_buf(struct ion_client *pIonClient,
 		JPEG_MSG("srcAddr 0x%p srcAddr_C 0x%p line %d\n", srcAddr, srcAddr_C, __LINE__);
 	}
 
+#endif
 	ret &= jpeg_drv_enc_set_image_stride(img_stride);
 
 	ret &= jpeg_drv_enc_set_memory_stride(mem_stride);
@@ -503,6 +515,12 @@ unsigned int jpeg_drv_enc_set_offset_addr(unsigned int offset)
 	return 1;
 }
 
+#ifdef CONFIG_F21_JPEG_MVA
+unsigned int jpeg_drv_enc_set_dst_buff(unsigned int dst_addr,
+		unsigned int stall_size, unsigned int init_offset,
+		unsigned int offset_mask)
+{
+#else
 unsigned int jpeg_drv_enc_set_dst_buff(struct ion_client *pIonClient,
 		 int dstFd, unsigned int stall_size,
 		 unsigned int init_offset, unsigned int offset_mask)
@@ -511,6 +529,7 @@ unsigned int jpeg_drv_enc_set_dst_buff(struct ion_client *pIonClient,
 	dma_addr_t dst_addr = 0;
 	unsigned int bufSize = 0;
 
+#endif
 	if (stall_size < 624) {
 		JPEG_MSG("JPGENC:stall size less than 624 to write %d\n",
 		 stall_size);
@@ -522,6 +541,10 @@ unsigned int jpeg_drv_enc_set_dst_buff(struct ion_client *pIonClient,
 		/* return 0; */
 	}
 
+#ifdef CONFIG_F21_JPEG_MVA
+	/* Offset is relative to the unmodified mapped buffer base. */
+	IMG_REG_WRITE(init_offset & ~0xfU, REG_ADDR_JPEG_ENC_OFFSET_ADDR);
+#else
 	handle = jpeg_ion_import_handle(pIonClient, dstFd);
 	if (handle == NULL) {
 		JPEG_MSG("import handle fail line %d\n", __LINE__);
@@ -544,6 +567,7 @@ unsigned int jpeg_drv_enc_set_dst_buff(struct ion_client *pIonClient,
 
 	IMG_REG_WRITE((0 & (~0xF)), REG_ADDR_JPEG_ENC_OFFSET_ADDR);
 
+#endif
 	IMG_REG_WRITE((offset_mask & 0xF), REG_ADDR_JPEG_ENC_BYTE_OFFSET_MASK);
 
 	IMG_REG_WRITE((dst_addr & (~0xF)), REG_ADDR_JPEG_ENC_DST_ADDR0);

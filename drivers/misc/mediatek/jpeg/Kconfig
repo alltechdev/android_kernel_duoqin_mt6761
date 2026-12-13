@@ -6,3 +6,11 @@ config MTK_JPEG
           Its default value is no, would
            be set to yes by RD when needed. It's scenario
            is image capture
+
+config F21_JPEG_MVA
+	bool "F21 Pro JPEG encoder buffer ABI"
+	depends on MTK_JPEG && MACH_MT6761
+	help
+	  Select the 64-byte configuration used by both F21 Pro Android 11
+	  camera libraries. These pass already mapped multimedia addresses
+	  and a separate output offset instead of ION file descriptors.
