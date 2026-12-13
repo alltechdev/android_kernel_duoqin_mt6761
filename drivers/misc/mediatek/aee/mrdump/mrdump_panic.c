@@ -313,6 +313,10 @@ static int __init mrdump_panic_init(void)
 			  __func__, mparams.lk_version);
 	}
 
+#if IS_BUILTIN(CONFIG_MTK_AEE_IPANIC) && defined(CONFIG_ARM64) && defined(CONFIG_MACH_MT6761)
+	mrdump_wdt_init();
+#endif
+
 	atomic_notifier_chain_register(&panic_notifier_list, &panic_blk);
 	register_die_notifier(&die_blk);
 	pr_debug("ipanic: startup\n");

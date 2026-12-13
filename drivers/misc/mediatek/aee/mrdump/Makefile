@@ -29,6 +29,11 @@ mrdump-y := \
 	mrdump_panic.o \
 	mrdump_helper.o
 
+# The firmware callback remains registered for the lifetime of the kernel.
+ifeq ($(CONFIG_MTK_AEE_IPANIC)$(CONFIG_ARM64)$(CONFIG_MACH_MT6761),yyy)
+mrdump-y += mrdump_panic_wdt.o
+endif
+
 mrdump-$(CONFIG_ARM) += mrdump_arm.o
 mrdump-$(CONFIG_ARM64) += mrdump_arm64.o
 
