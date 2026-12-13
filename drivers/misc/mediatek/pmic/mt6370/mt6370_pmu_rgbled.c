@@ -10,6 +10,7 @@
 #include <linux/platform_device.h>
 #include <linux/of.h>
 #include <linux/leds.h>
+#include <linux/mutex.h>
 #include <linux/workqueue.h>
 
 #include "inc/mt6370_pmu.h"
@@ -33,6 +34,8 @@ struct mt6370_pmu_rgbled_data {
 	struct mt6370_pmu_chip *chip;
 	struct device *dev;
 	struct delayed_work dwork;
+	struct mutex lock;
+	u8 pending_enable;
 };
 
 #define MT_LED_ATTR(_name) {\
@@ -131,23 +134,41 @@ static inline int mt6370_pmu_led_reg_read(struct led_classdev *led_cdev,
 	return mt6370_pmu_reg_read(rgbled_data->chip, reg_addr);
 }
 
-static inline void mt6370_pmu_led_enable_dwork(struct led_classdev *led_cdev)
+static int mt6370_led_set(struct led_classdev *cdev, u8 reg, u8 mask,
+			  u8 enable_reg, u8 channel, enum led_brightness value)
 {
-	struct mt6370_pmu_rgbled_data *rgbled_data =
-				dev_get_drvdata(led_cdev->dev->parent);
+	struct mt6370_pmu_rgbled_data *data = dev_get_drvdata(cdev->dev->parent);
+	int ret;
 
-	cancel_delayed_work_sync(&rgbled_data->dwork);
-	schedule_delayed_work(&rgbled_data->dwork, msecs_to_jiffies(100));
+	mutex_lock(&data->lock);
+	ret = mt6370_pmu_reg_update_bits(data->chip, reg, mask, value & mask);
+	if (ret < 0)
+		goto out;
+
+	/*
+	 * A brightness read refreshes cdev->brightness from hardware, which
+	 * still reports zero during the RGB turn-on delay. Keep requests
+	 * separate from that cache. Channel four has no turn-on delay.
+	 */
+	if (value && channel != 0x10) {
+		data->pending_enable |= channel;
+		mod_delayed_work(system_wq, &data->dwork, msecs_to_jiffies(100));
+	} else {
+		data->pending_enable &= ~channel;
+		ret = mt6370_pmu_reg_update_bits(data->chip, enable_reg,
+						 channel, value ? channel : 0);
+	}
+out:
+	mutex_unlock(&data->lock);
+	return ret;
 }
 
 /* 6372 start */
-static void mt6370_pmu_led_bright_set2(struct led_classdev *led_cdev,
+static int mt6370_pmu_led_bright_set2(struct led_classdev *led_cdev,
 	enum led_brightness bright)
 {
 	int led_index = mt6370_pmu_led_get_index(led_cdev);
-	uint8_t reg_addr = 0, reg_mask = 0xF, reg_shift = 0, en_mask = 0;
-	bool need_enable_timer = true;
-	int ret = 0;
+	uint8_t reg_addr = 0, reg_mask = 0xF, en_mask = 0;
 
 	switch (led_index) {
 	case MT6370_PMU_LED1:
@@ -165,28 +186,13 @@ static void mt6370_pmu_led_bright_set2(struct led_classdev *led_cdev,
 	case MT6370_PMU_LED4:
 		reg_addr = 0x86;
 		en_mask = 0x10;
-		need_enable_timer = false;
 		break;
 	default:
 		dev_err(led_cdev->dev, "invalid mt led index\n");
-		return;
+		return -EINVAL;
 	}
-	ret = mt6370_pmu_led_update_bits(led_cdev, reg_addr, reg_mask,
-					 (bright & reg_mask) << reg_shift);
-	if (ret < 0) {
-		dev_err(led_cdev->dev, "update brightness fail\n");
-		return;
-	}
-	if (!bright)
-		need_enable_timer = false;
-	if (need_enable_timer) {
-		mt6370_pmu_led_enable_dwork(led_cdev);
-		return;
-	}
-	ret = mt6370_pmu_led_update_bits(led_cdev, 0x82, en_mask,
-					 (bright > 0) ? en_mask : ~en_mask);
-	if (ret < 0)
-		dev_err(led_cdev->dev, "update enable bit fail\n");
+	return mt6370_led_set(led_cdev, reg_addr, reg_mask,
+			       0x82, en_mask, bright);
 }
 
 static enum led_brightness mt6370_pmu_led_bright_get2(
@@ -334,7 +340,7 @@ static struct mt6370_led_classdev mt6370_led_classdev2[MT6370_PMU_MAXLED] = {
 	{
 		.led_dev =  {
 			.max_brightness = 12,
-			.brightness_set = mt6370_pmu_led_bright_set2,
+			.brightness_set_blocking = mt6370_pmu_led_bright_set2,
 			.brightness_get = mt6370_pmu_led_bright_get2,
 			.blink_set = mt6370_pmu_led_blink_set2,
 		},
@@ -343,7 +349,7 @@ static struct mt6370_led_classdev mt6370_led_classdev2[MT6370_PMU_MAXLED] = {
 	{
 		.led_dev =  {
 			.max_brightness = 12,
-			.brightness_set = mt6370_pmu_led_bright_set2,
+			.brightness_set_blocking = mt6370_pmu_led_bright_set2,
 			.brightness_get = mt6370_pmu_led_bright_get2,
 			.blink_set = mt6370_pmu_led_blink_set2,
 		},
@@ -352,7 +358,7 @@ static struct mt6370_led_classdev mt6370_led_classdev2[MT6370_PMU_MAXLED] = {
 	{
 		.led_dev =  {
 			.max_brightness = 12,
-			.brightness_set = mt6370_pmu_led_bright_set2,
+			.brightness_set_blocking = mt6370_pmu_led_bright_set2,
 			.brightness_get = mt6370_pmu_led_bright_get2,
 			.blink_set = mt6370_pmu_led_blink_set2,
 		},
@@ -361,7 +367,7 @@ static struct mt6370_led_classdev mt6370_led_classdev2[MT6370_PMU_MAXLED] = {
 	{
 		.led_dev =  {
 			.max_brightness = 12,
-			.brightness_set = mt6370_pmu_led_bright_set2,
+			.brightness_set_blocking = mt6370_pmu_led_bright_set2,
 			.brightness_get = mt6370_pmu_led_bright_get2,
 			.blink_set = mt6370_pmu_led_blink_set2,
 		},
@@ -1003,13 +1009,11 @@ static struct led_trigger mt6370_pmu_led_trigger2[] = {
 	},
 };
 /* 6372 end */
-static void mt6370_pmu_led_bright_set(struct led_classdev *led_cdev,
+static int mt6370_pmu_led_bright_set(struct led_classdev *led_cdev,
 	enum led_brightness bright)
 {
 	int led_index = mt6370_pmu_led_get_index(led_cdev);
-	uint8_t reg_addr = 0, reg_mask = 0x7, reg_shift = 0, en_mask = 0;
-	bool need_enable_timer = true;
-	int ret = 0;
+	uint8_t reg_addr = 0, reg_mask = 0x7, en_mask = 0;
 
 	switch (led_index) {
 	case MT6370_PMU_LED1:
@@ -1028,29 +1032,13 @@ static void mt6370_pmu_led_bright_set(struct led_classdev *led_cdev,
 		reg_addr = MT6370_PMU_REG_RGBCHRINDCTRL;
 		reg_mask = 0x3;
 		en_mask = 0x10;
-		need_enable_timer = false;
 		break;
 	default:
 		dev_err(led_cdev->dev, "invalid mt led index\n");
-		return;
+		return -EINVAL;
 	}
-	ret = mt6370_pmu_led_update_bits(led_cdev, reg_addr, reg_mask,
-					 (bright & reg_mask) << reg_shift);
-	if (ret < 0) {
-		dev_err(led_cdev->dev, "update brightness fail\n");
-		return;
-	}
-	if (!bright)
-		need_enable_timer = false;
-	if (need_enable_timer) {
-		mt6370_pmu_led_enable_dwork(led_cdev);
-		return;
-	}
-	ret = mt6370_pmu_led_update_bits(led_cdev, MT6370_PMU_REG_RGBEN,
-					 en_mask,
-					 (bright > 0) ? en_mask : ~en_mask);
-	if (ret < 0)
-		dev_err(led_cdev->dev, "update enable bit fail\n");
+	return mt6370_led_set(led_cdev, reg_addr, reg_mask,
+			       MT6370_PMU_REG_RGBEN, en_mask, bright);
 }
 
 static enum led_brightness mt6370_pmu_led_bright_get(
@@ -1204,7 +1192,7 @@ static struct mt6370_led_classdev mt6370_led_classdev[MT6370_PMU_MAXLED] = {
 	{
 		.led_dev =  {
 			.max_brightness = 6,
-			.brightness_set = mt6370_pmu_led_bright_set,
+			.brightness_set_blocking = mt6370_pmu_led_bright_set,
 			.brightness_get = mt6370_pmu_led_bright_get,
 			.blink_set = mt6370_pmu_led_blink_set,
 		},
@@ -1213,7 +1201,7 @@ static struct mt6370_led_classdev mt6370_led_classdev[MT6370_PMU_MAXLED] = {
 	{
 		.led_dev =  {
 			.max_brightness = 6,
-			.brightness_set = mt6370_pmu_led_bright_set,
+			.brightness_set_blocking = mt6370_pmu_led_bright_set,
 			.brightness_get = mt6370_pmu_led_bright_get,
 			.blink_set = mt6370_pmu_led_blink_set,
 		},
@@ -1222,7 +1210,7 @@ static struct mt6370_led_classdev mt6370_led_classdev[MT6370_PMU_MAXLED] = {
 	{
 		.led_dev =  {
 			.max_brightness = 6,
-			.brightness_set = mt6370_pmu_led_bright_set,
+			.brightness_set_blocking = mt6370_pmu_led_bright_set,
 			.brightness_get = mt6370_pmu_led_bright_get,
 			.blink_set = mt6370_pmu_led_blink_set,
 		},
@@ -1231,7 +1219,7 @@ static struct mt6370_led_classdev mt6370_led_classdev[MT6370_PMU_MAXLED] = {
 	{
 		.led_dev =  {
 			.max_brightness = 3,
-			.brightness_set = mt6370_pmu_led_bright_set,
+			.brightness_set_blocking = mt6370_pmu_led_bright_set,
 			.brightness_get = mt6370_pmu_led_bright_get,
 			.blink_set = mt6370_pmu_led_blink_set,
 		},
@@ -2068,27 +2056,23 @@ static void mt6370_led_enable_dwork_func(struct work_struct *work)
 	struct mt6370_pmu_rgbled_data *rgbled_data =
 		container_of(work, struct mt6370_pmu_rgbled_data, dwork.work);
 	u8 chip_vid = rgbled_data->chip->chip_vid;
-	u8 reg_data = 0, reg_mask = 0xE0, reg_addr = MT6370_PMU_REG_RGBEN;
-	int ret = 0;
+	u8 reg_addr = MT6370_PMU_REG_RGBEN;
+	u8 pending;
+	int ret;
 
-	dev_dbg(rgbled_data->dev, "%s\n", __func__);
-	/* red */
-	if (mt6370_led_classdev[0].led_dev.brightness != 0)
-		reg_data |= 0x80;
-	/* blue */
-	if (mt6370_led_classdev[1].led_dev.brightness != 0)
-		reg_data |= 0x40;
-	/* green */
-	if (mt6370_led_classdev[2].led_dev.brightness != 0)
-		reg_data |= 0x20;
-	/* if 6372 */
 	if (chip_vid == MT6372_VENDOR_ID || chip_vid == MT6372C_VENDOR_ID)
 		reg_addr = 0x82;
-	ret =  mt6370_pmu_reg_update_bits(rgbled_data->chip,
-					  reg_addr,
-					  reg_mask, reg_data);
-	if (ret < 0)
-		dev_err(rgbled_data->dev, "timer update enable bit fail\n");
+
+	mutex_lock(&rgbled_data->lock);
+	pending = rgbled_data->pending_enable;
+	if (pending && !delayed_work_pending(&rgbled_data->dwork)) {
+		ret = mt6370_pmu_reg_update_bits(rgbled_data->chip, reg_addr,
+						 pending, pending);
+		if (ret < 0)
+			dev_err(rgbled_data->dev, "LED enable failed: %d\n", ret);
+		rgbled_data->pending_enable = 0;
+	}
+	mutex_unlock(&rgbled_data->lock);
 }
 
 static inline int mt6370_pmu_rgbled_init_register(
@@ -2184,6 +2168,7 @@ static int mt6370_pmu_rgbled_probe(struct platform_device *pdev)
 	rgbled_data->chip = dev_get_drvdata(pdev->dev.parent);
 	rgbled_data->dev = &pdev->dev;
 	platform_set_drvdata(pdev, rgbled_data);
+	mutex_init(&rgbled_data->lock);
 	INIT_DELAYED_WORK(&rgbled_data->dwork, mt6370_led_enable_dwork_func);
 
 	if (rgbled_data->chip->chip_vid == MT6372_VENDOR_ID ||
@@ -2245,6 +2230,7 @@ out_led_register:
 		led_classdev_unregister(&mt6370_led_classdev[i].led_dev);
 	while (new && --i >= 0)
 		led_classdev_unregister(&mt6370_led_classdev2[i].led_dev);
+	cancel_delayed_work_sync(&rgbled_data->dwork);
 	if (!new)
 		i = ARRAY_SIZE(mt6370_pmu_led_trigger);
 	else
@@ -2274,6 +2260,7 @@ static int mt6370_pmu_rgbled_remove(struct platform_device *pdev)
 		led_classdev_unregister(&mt6370_led_classdev[i].led_dev);
 	for (i = 0; i < ARRAY_SIZE(mt6370_led_classdev2) && new; i++)
 		led_classdev_unregister(&mt6370_led_classdev2[i].led_dev);
+	cancel_delayed_work_sync(&rgbled_data->dwork);
 	for (i = 0; i < ARRAY_SIZE(mt6370_pmu_led_trigger) && !new; i++)
 		led_trigger_register(&mt6370_pmu_led_trigger[i]);
 	for (i = 0; i < ARRAY_SIZE(mt6370_pmu_led_trigger2) && new; i++)
