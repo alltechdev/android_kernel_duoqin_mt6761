@@ -85,26 +85,41 @@ struct spidev_data {
 	u8			*tx_buffer;
 	u8			*rx_buffer;
 	u32			speed_hz;
+#ifdef CONFIG_SPI_SPIDEV_F21_IR
+	struct f21_ir		*ir;
+#endif
 };
 
 static LIST_HEAD(device_list);
 static DEFINE_MUTEX(device_list_lock);
 
+#ifdef CONFIG_SPI_SPIDEV_F21_IR
+#include "spidev-f21.h"
+static unsigned bufsiz = 32768;
+#else
 static unsigned bufsiz = 4096;
+#endif
 module_param(bufsiz, uint, S_IRUGO);
 MODULE_PARM_DESC(bufsiz, "data bytes in biggest supported SPI message");
 
 /*-------------------------------------------------------------------------*/
 
+/* The buffer mutex also serializes power changes and detach. */
+static struct spi_device *spidev_online(struct spidev_data *spidev)
+{
+	lockdep_assert_held(&spidev->buf_lock);
+#ifdef CONFIG_SPI_SPIDEV_F21_IR
+	if (spidev->ir && !spidev->ir->powered)
+		return NULL;
+#endif
+	return spidev->spi;
+}
+
 static ssize_t
 spidev_sync(struct spidev_data *spidev, struct spi_message *message)
 {
 	int status;
-	struct spi_device *spi;
-
-	spin_lock_irq(&spidev->spi_lock);
-	spi = spidev->spi;
-	spin_unlock_irq(&spidev->spi_lock);
+	struct spi_device *spi = spidev_online(spidev);
 
 	if (spi == NULL)
 		status = -ESHUTDOWN;
@@ -357,12 +372,12 @@ spidev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	 * we issue this ioctl.
 	 */
 	spidev = filp->private_data;
-	spin_lock_irq(&spidev->spi_lock);
-	spi = spi_dev_get(spidev->spi);
-	spin_unlock_irq(&spidev->spi_lock);
-
-	if (spi == NULL)
+	mutex_lock(&spidev->buf_lock);
+	spi = spi_dev_get(spidev_online(spidev));
+	if (!spi) {
+		mutex_unlock(&spidev->buf_lock);
 		return -ESHUTDOWN;
+	}
 
 	/* use the buffer lock here for triple duty:
 	 *  - prevent I/O (from us) so calling spi_setup() is safe;
@@ -370,8 +385,6 @@ spidev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	 *    data fields while SPI_IOC_RD_* reads them;
 	 *  - SPI_IOC_MESSAGE needs the buffer locked "normally".
 	 */
-	mutex_lock(&spidev->buf_lock);
-
 	switch (cmd) {
 	/* read requests */
 	case SPI_IOC_RD_MODE:
@@ -503,15 +516,12 @@ spidev_compat_ioc_message(struct file *filp, unsigned int cmd,
 	 * we issue this ioctl.
 	 */
 	spidev = filp->private_data;
-	spin_lock_irq(&spidev->spi_lock);
-	spi = spi_dev_get(spidev->spi);
-	spin_unlock_irq(&spidev->spi_lock);
-
-	if (spi == NULL)
-		return -ESHUTDOWN;
-
-	/* SPI_IOC_MESSAGE needs the buffer locked "normally" */
 	mutex_lock(&spidev->buf_lock);
+	spi = spi_dev_get(spidev_online(spidev));
+	if (!spi) {
+		mutex_unlock(&spidev->buf_lock);
+		return -ESHUTDOWN;
+	}
 
 	/* Check message and copy into scratch area */
 	ioc = spidev_get_ioc_message(cmd, u_ioc, &n_ioc);
@@ -719,6 +729,7 @@ static inline void spidev_probe_acpi(struct spi_device *spi) {}
 static int spidev_probe(struct spi_device *spi)
 {
 	struct spidev_data	*spidev;
+	const struct attribute_group **groups = NULL;
 	int			status;
 	unsigned long		minor;
 
@@ -744,6 +755,16 @@ static int spidev_probe(struct spi_device *spi)
 	mutex_init(&spidev->buf_lock);
 
 	INIT_LIST_HEAD(&spidev->device_entry);
+	spidev->speed_hz = spi->max_speed_hz;
+#ifdef CONFIG_SPI_SPIDEV_F21_IR
+	status = f21_ir_probe(spidev);
+	if (status) {
+		kfree(spidev);
+		return status;
+	}
+	if (spidev->ir)
+		groups = f21_ir_groups;
+#endif
 
 	/* If we can allocate a minor number, hook up this device.
 	 * Reusing minors is fine so long as udev or mdev is working.
@@ -754,9 +775,9 @@ static int spidev_probe(struct spi_device *spi)
 		struct device *dev;
 
 		spidev->devt = MKDEV(SPIDEV_MAJOR, minor);
-		dev = device_create(spidev_class, &spi->dev, spidev->devt,
-				    spidev, "spidev%d.%d",
-				    spi->master->bus_num, spi->chip_select);
+		dev = device_create_with_groups(spidev_class, &spi->dev,
+				spidev->devt, spidev, groups, "spidev%d.%d",
+				spi->master->bus_num, spi->chip_select);
 		status = PTR_ERR_OR_ZERO(dev);
 	} else {
 		dev_dbg(&spi->dev, "no minor number available!\n");
@@ -768,12 +789,14 @@ static int spidev_probe(struct spi_device *spi)
 	}
 	mutex_unlock(&device_list_lock);
 
-	spidev->speed_hz = spi->max_speed_hz;
-
 	if (status == 0)
 		spi_set_drvdata(spi, spidev);
-	else
+	else {
+#ifdef CONFIG_SPI_SPIDEV_F21_IR
+		f21_ir_remove(spidev);
+#endif
 		kfree(spidev);
+	}
 
 	return status;
 }
@@ -782,15 +805,20 @@ static int spidev_remove(struct spi_device *spi)
 {
 	struct spidev_data	*spidev = spi_get_drvdata(spi);
 
-	/* make sure ops on existing fds can abort cleanly */
+	/* Serialize removal with open, last close, SPI and IR transfers. */
+	mutex_lock(&device_list_lock);
+	mutex_lock(&spidev->buf_lock);
 	spin_lock_irq(&spidev->spi_lock);
 	spidev->spi = NULL;
 	spin_unlock_irq(&spidev->spi_lock);
+	mutex_unlock(&spidev->buf_lock);
 
 	/* prevent new opens */
-	mutex_lock(&device_list_lock);
 	list_del(&spidev->device_entry);
 	device_destroy(spidev_class, spidev->devt);
+#ifdef CONFIG_SPI_SPIDEV_F21_IR
+	f21_ir_remove(spidev);
+#endif
 	clear_bit(MINOR(spidev->devt), minors);
 	if (spidev->users == 0)
 		kfree(spidev);
@@ -804,15 +832,13 @@ static struct spi_driver spidev_spi_driver = {
 		.name =		"spidev",
 		.of_match_table = of_match_ptr(spidev_dt_ids),
 		.acpi_match_table = ACPI_PTR(spidev_acpi_ids),
+#ifdef CONFIG_SPI_SPIDEV_F21_IR
+		.pm = &f21_ir_pm_ops,
+#endif
 	},
 	.probe =	spidev_probe,
 	.remove =	spidev_remove,
 
-	/* NOTE:  suspend/resume methods are not necessary here.
-	 * We don't do anything except pass the requests to/from
-	 * the underlying controller.  The refrigerator handles
-	 * most issues; the controller driver handles the rest.
-	 */
 };
 
 /*-------------------------------------------------------------------------*/

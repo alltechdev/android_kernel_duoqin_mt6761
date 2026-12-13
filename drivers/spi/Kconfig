@@ -777,6 +777,13 @@ config SPI_SPIDEV
 	  Note that this application programming interface is EXPERIMENTAL
 	  and hence SUBJECT TO CHANGE WITHOUT NOTICE while it stabilizes.
 
+config SPI_SPIDEV_F21_IR
+	bool "Qin F21 Pro SPI3 consumer infrared support"
+	depends on SPI_SPIDEV=y && MACH_MT6761 && OF_GPIO && REGULATOR
+	help
+	  Preserve the F21 consumer IR HAL interface, regulator lifecycle,
+	  and diagnostic controls for the spi-ir node on SPI3 chip select 0.
+
 config SPI_LOOPBACK_TEST
 	tristate "spi loopback test framework support"
 	depends on m
