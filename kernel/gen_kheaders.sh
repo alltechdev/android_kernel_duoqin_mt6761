@@ -1,84 +1,51 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
 
-# This script generates an archive consisting of kernel headers
-# for CONFIG_IKHEADERS.
-set -e
-sfile="$(readlink -f "$0")"
-outdir="$(pwd)"
+# Generate the IKHEADERS archive from source and generated headers.
+set -eo pipefail
 tarfile=$1
-cpio_dir=$outdir/$tarfile.tmp
-cpio=$KBUILD_SRC/tools/build/cpio
+cache=kernel/kheaders.sha256
+cpio_dir="$(pwd)/$tarfile.tmp"
 
-dir_list="
-include/
-arch/$SRCARCH/include/
-"
+headers()
+{
+	find include/ "arch/$SRCARCH/include/" -name '*.h' -print0
+}
 
-# Support incremental builds by skipping archive generation
-# if timestamps of files being archived are not changed.
+# File sizes and rounded mtimes can hide edits. Include generated config
+# and compile.h, which carry the identity of the final linked kernel.
+fingerprint()
+{
+	(cd "$1" && headers | LC_ALL=C sort -z | xargs -0 -r sha256sum) |
+		sha256sum
+}
 
-# This block is useful for debugging the incremental builds.
-# Uncomment it for debugging.
-# if [ ! -f /tmp/iter ]; then iter=1; echo 1 > /tmp/iter;
-# else iter=$(($(cat /tmp/iter) + 1)); echo $iter > /tmp/iter; fi
-# find $src_file_list -name "*.h" | xargs ls -l > /tmp/src-ls-$iter
-# find $obj_file_list -name "*.h" | xargs ls -l > /tmp/obj-ls-$iter
-
-# include/generated/compile.h is ignored because it is touched even when none
-# of the source files changed. This causes pointless regeneration, so let us
-# ignore them for md5 calculation.
-pushd $srctree > /dev/null
-src_files_md5="$(find $dir_list -name "*.h"			   |
-		grep -v "include/generated/compile.h"		   |
-		grep -v "include/generated/autoconf.h"		   |
-		xargs ls -l | md5sum | cut -d ' ' -f1)"
-popd > /dev/null
-obj_files_md5="$(find $dir_list -name "*.h"			   |
-		grep -v "include/generated/compile.h"		   |
-		grep -v "include/generated/autoconf.h"		   |
-		xargs ls -l | md5sum | cut -d ' ' -f1)"
-# Any changes to this script will also cause a rebuild of the archive.
-this_file_md5="$(ls -l $sfile | md5sum | cut -d ' ' -f1)"
-if [ -f $tarfile ]; then tarfile_md5="$(md5sum $tarfile | cut -d ' ' -f1)"; fi
-if [ -f kernel/kheaders.md5 ] &&
-	[ "$(cat kernel/kheaders.md5|head -1)" == "$src_files_md5" ] &&
-	[ "$(cat kernel/kheaders.md5|head -2|tail -1)" == "$obj_files_md5" ] &&
-	[ "$(cat kernel/kheaders.md5|head -3|tail -1)" == "$this_file_md5" ] &&
-	[ "$(cat kernel/kheaders.md5|tail -1)" == "$tarfile_md5" ]; then
-		exit
+inputs=$(fingerprint "$srctree"; fingerprint .; sha256sum "$0")
+if [ -f "$tarfile" ] && [ -f "$cache" ] &&
+	[ "$(cat "$cache")" = "$inputs
+$(sha256sum "$tarfile")" ]; then
+	exit 0
 fi
 
 if [ "${quiet}" != "silent_" ]; then
-       echo "  GEN     $tarfile"
+	echo "  GEN     $tarfile"
 fi
 
-rm -rf $cpio_dir
-mkdir $cpio_dir
+rm -rf "$cpio_dir"
+mkdir "$cpio_dir"
+trap 'rm -rf "$cpio_dir"; rm -f "$tarfile.new" "$cache.new"' EXIT
 
-pushd $srctree > /dev/null
-for f in $dir_list;
-	do find "$f" -name "*.h";
-done | $cpio --quiet -pd $cpio_dir
+# Use the host cpio. Generated headers take precedence in O= builds.
+(cd "$srctree" && headers | cpio --quiet -0pdu "$cpio_dir")
+if [ ! "$srctree" -ef . ]; then
+	headers | cpio --quiet -0pdu "$cpio_dir"
+fi
 
-popd > /dev/null
+# Strip comments except SPDX notices. Batch files per Perl process.
+find "$cpio_dir" -type f -print0 |
+	xargs -0 -r -P8 -n64 perl -0777 -pi -e 's/\/\*((?!SPDX).)*?\*\///smg;'
 
-# The second CPIO can complain if files already exist which can
-# happen with out of tree builds. Just silence CPIO for now.
-for f in $dir_list;
-	do find "$f" -name "*.h";
-done | $cpio --quiet -pd $cpio_dir >/dev/null 2>&1
-
-
-# Remove comments except SDPX lines
-find $cpio_dir -type f -print0 |
-	xargs -0 -P8 -n1 perl -pi -e 'BEGIN {undef $/;}; s/\/\*((?!SPDX).)*?\*\///smg;'
-
-tar -Jcf $tarfile -C $cpio_dir/ . > /dev/null
-
-echo "$src_files_md5" >  kernel/kheaders.md5
-echo "$obj_files_md5" >> kernel/kheaders.md5
-echo "$this_file_md5" >> kernel/kheaders.md5
-echo "$(md5sum $tarfile | cut -d ' ' -f1)" >> kernel/kheaders.md5
-
-rm -rf $cpio_dir
+tar --sort=name -Jcf "$tarfile.new" -C "$cpio_dir" .
+mv "$tarfile.new" "$tarfile"
+printf '%s\n' "$inputs" "$(sha256sum "$tarfile")" > "$cache.new"
+mv "$cache.new" "$cache"
