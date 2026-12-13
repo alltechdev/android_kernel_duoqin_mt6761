@@ -51,6 +51,17 @@ config MTK_FPSGO_V3
 	  FPSGO_V3 include AI performance and low power.
 	  If you are not sure about this, set n.
 
+config F21_XGF_RUNTIME
+	tristate "Source-reconstructed F21 XGF runtime"
+	depends on MTK_FPSGO_V3
+	default n
+	help
+	  Build the GPL source runtime providing FPSGO event collection and
+	  dependency/runtime estimation. The module is named fpsgo. Quiesce
+	  collection and verify active_probes is zero before module removal.
+	  Vendor boot integration must load this source-built module instead
+	  of the original proprietary fpsgo module.
+
 config MTK_EARA_THERMAL
 	bool "MTK eara_thermal support"
 	depends on MTK_FPSGO_V3 && MTK_PPM && THERMAL

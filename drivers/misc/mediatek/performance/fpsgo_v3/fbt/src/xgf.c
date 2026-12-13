@@ -39,6 +39,12 @@ FPSFO_DECLARE_SYSTRACE(x, sched_switch)
 static DEFINE_MUTEX(xgf_main_lock);
 static int xgf_enable;
 static int xgf_ko_ready;
+/* Protected by xgf_main_lock; legacy exported pointers stay separate. */
+static bool xgf_provider_attached;
+static struct module *xgf_provider_owner;
+static int (*xgf_provider_estimate)(pid_t, struct xgf_render *,
+	unsigned long long *, unsigned long long);
+static int (*xgf_provider_switch)(int);
 static struct kobject *xgf_kobj;
 static unsigned long long last_check2recycle_ts;
 static atomic_t xgf_atomic_val_0 = ATOMIC_INIT(0);
@@ -1225,49 +1231,152 @@ int fpsgo_ctrl2xgf_nn_job_end(unsigned int tid, unsigned long long mid)
 	return hw_type;
 }
 
-static void xgf_enter_state_xchg(int enable)
+/* F21 owned provider lifecycle: callbacks are selected under the core mutex. */
+static bool xgf_provider_get(void)
+{
+	xgf_lockprove(__func__);
+	return !xgf_provider_owner || try_module_get(xgf_provider_owner);
+}
+
+static void xgf_provider_put(void)
+{
+	if (xgf_provider_owner)
+		module_put(xgf_provider_owner);
+}
+
+static int xgf_enter_state_xchg(int enable)
+{
+	int ret = -ENOENT;
+	int (*callback)(int) = xgf_provider_attached ?
+		xgf_provider_switch : xgf_stat_xchg_fp;
+
+	xgf_lockprove(__func__);
+	if (enable != 0 && enable != 1) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if (!callback)
+		goto out;
+	if (xgf_provider_attached) {
+		if (!xgf_provider_get()) {
+			ret = -ENODEV;
+			goto out;
+		}
+		ret = callback(enable);
+		xgf_provider_put();
+	} else {
+		/* Legacy callbacks have no module ownership/unload guarantee. */
+		ret = callback(enable);
+	}
+out:
+	xgf_trace("xgf k2ko xchg ret:%d enable:%d", ret, enable);
+	return ret;
+}
+
+int xgf_runtime_attach(struct module *owner,
+	int (*estimate)(pid_t, struct xgf_render *, unsigned long long *,
+		unsigned long long), int (*switch_state)(int))
 {
 	int ret = 0;
 
-	if (enable != 0 && enable != 1) {
-		ret = -1;
+	if (!estimate || !switch_state)
+		return -EINVAL;
+	xgf_lock(__func__);
+	if (xgf_provider_attached || xgf_est_runtime_fp ||
+	    xgf_stat_xchg_fp || xgf_ko_ready) {
+		ret = -EBUSY;
 		goto out;
 	}
-
-	WARN_ON(!xgf_stat_xchg_fp);
-
-	if (xgf_stat_xchg_fp)
-		ret = xgf_stat_xchg_fp(enable);
-
+	xgf_provider_owner = owner;
+	xgf_provider_estimate = estimate;
+	xgf_provider_switch = switch_state;
+	xgf_provider_attached = true;
+	xgf_ko_ready = 1;
+	if (xgf_enable && xgf_enter_state_xchg(1) < 0) {
+		xgf_enable = 0;
+		xgf_reset_renders();
+	}
+	/* Never fail init after publication: a failed rollback may hold probes. */
 out:
-	xgf_trace("xgf k2ko xchg ret:%d enable:%d", ret, enable);
+	xgf_unlock(__func__);
+	return ret;
 }
+EXPORT_SYMBOL_GPL(xgf_runtime_attach);
+
+int xgf_runtime_set_enabled(struct module *owner, bool enable)
+{
+	int ret;
+
+	xgf_lock(__func__);
+	if (!xgf_provider_attached || owner != xgf_provider_owner) {
+		ret = -ENODEV;
+		goto out;
+	}
+	/* Explicit retry must work even when the requested core state matches. */
+	ret = xgf_enter_state_xchg(enable);
+	xgf_enable = ret < 0 ? 0 : enable;
+	xgf_reset_renders();
+out:
+	xgf_unlock(__func__);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(xgf_runtime_set_enabled);
+
+void xgf_runtime_detach(struct module *owner)
+{
+	xgf_lock(__func__);
+	if (!xgf_provider_attached || owner != xgf_provider_owner)
+		goto out;
+	/* Probe references must have been quiesced before module exit. */
+	if (WARN_ON(xgf_enable))
+		goto out;
+	/* Live modules retain retry controls; only module exit detaches them. */
+	if (owner && WARN_ON(owner->state != MODULE_STATE_GOING))
+		goto out;
+	xgf_enable = 0;
+	xgf_ko_ready = 0;
+	xgf_provider_estimate = NULL;
+	xgf_provider_switch = NULL;
+	xgf_provider_owner = NULL;
+	xgf_provider_attached = false;
+	xgf_reset_renders();
+out:
+	xgf_unlock(__func__);
+}
+EXPORT_SYMBOL_GPL(xgf_runtime_detach);
+/* End F21 owned provider lifecycle. */
 
 void notify_xgf_ko_ready(void)
 {
 	xgf_lock(__func__);
-
+	if (xgf_provider_attached) {
+		xgf_trace("xgf ignored legacy ready notification: owned provider active");
+		xgf_unlock(__func__);
+		return;
+	}
 	xgf_ko_ready = 1;
-
 	if (xgf_is_enable())
 		xgf_enter_state_xchg(xgf_enable);
-
 	xgf_unlock(__func__);
 }
 EXPORT_SYMBOL(notify_xgf_ko_ready);
 
 void fpsgo_ctrl2xgf_switch_xgf(int val)
 {
+	int ret;
+
+	if (val != 0 && val != 1)
+		return;
 	xgf_lock(__func__);
-	if (val != xgf_enable) {
+	if (val != xgf_enable || xgf_provider_attached) {
 		xgf_enable = val;
-
 		xgf_reset_renders();
-
-		if (xgf_ko_is_ready())
-			xgf_enter_state_xchg(xgf_enable);
+		if (xgf_ko_is_ready()) {
+			ret = xgf_enter_state_xchg(xgf_enable);
+			if (xgf_provider_attached && ret < 0)
+				xgf_enable = 0;
+		}
 	}
-
 	xgf_unlock(__func__);
 }
 
@@ -1426,14 +1535,21 @@ static int xgf_enter_est_runtime(int rpid, struct xgf_render *render,
 	unsigned long long *runtime, unsigned long long ts)
 {
 	int ret;
+	int (*callback)(pid_t, struct xgf_render *, unsigned long long *,
+		unsigned long long) = xgf_provider_attached ?
+		xgf_provider_estimate : xgf_est_runtime_fp;
 
-	WARN_ON(!xgf_est_runtime_fp);
-
-	if (xgf_est_runtime_fp)
-		ret = xgf_est_runtime_fp(rpid, render, runtime, ts);
-	else
-		ret = -ENOENT;
-
+	xgf_lockprove(__func__);
+	if (!callback)
+		return -ENOENT;
+	if (xgf_provider_attached) {
+		if (!xgf_provider_get())
+			return -ENODEV;
+		ret = callback(rpid, render, runtime, ts);
+		xgf_provider_put();
+	} else {
+		ret = callback(rpid, render, runtime, ts);
+	}
 	return ret;
 }
 

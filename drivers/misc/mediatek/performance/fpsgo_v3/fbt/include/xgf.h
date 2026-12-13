@@ -8,6 +8,8 @@
 
 #include <linux/rbtree.h>
 
+struct module;
+
 #define HW_EVENT_NUM 2
 #define HW_MONITER_WINDOW 10
 #define HW_MONITER_LEVEL 8
@@ -161,6 +163,13 @@ extern int (*xgf_est_runtime_fp)(pid_t r_pid,
 		unsigned long long ts);
 
 extern int (*xgf_stat_xchg_fp)(int enable);
+
+/* Owned providers must quiesce their probes before module removal. */
+int xgf_runtime_attach(struct module *owner,
+	int (*estimate)(pid_t, struct xgf_render *, unsigned long long *,
+		unsigned long long), int (*switch_state)(int));
+int xgf_runtime_set_enabled(struct module *owner, bool enable);
+void xgf_runtime_detach(struct module *owner);
 
 void xgf_lockprove(const char *tag);
 void xgf_trace(const char *fmt, ...);

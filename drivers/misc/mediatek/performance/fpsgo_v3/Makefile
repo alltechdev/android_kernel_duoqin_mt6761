@@ -27,6 +27,7 @@ obj-y += composer/
 
 obj-y += fbt/
 obj-y += fstb/
+obj-y += xgf_runtime/
 
 ccflags-y += \
         -I$(srctree)/include/ \
