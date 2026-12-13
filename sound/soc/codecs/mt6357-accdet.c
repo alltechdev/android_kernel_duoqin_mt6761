@@ -1703,21 +1703,22 @@ static int accdet_get_dts_data(void)
 			"headset-use-ap-eint", &tmp);
 	if (ret)
 		tmp = 0;
-	if (tmp == 0)
+	if (tmp == 0) {
 		accdet->data->caps |= ACCDET_PMIC_EINT_IRQ;
-	else if (tmp == 1)
-		accdet->data->caps |= ACCDET_AP_GPIO_EINT;
 
-	ret = of_property_read_u32(node,
-			"headset-eint-num", &tmp);
-	if (ret)
-		tmp = 0;
-	if (tmp == 0)
-		accdet->data->caps |= ACCDET_PMIC_EINT0;
-	else if (tmp == 1)
-		accdet->data->caps |= ACCDET_PMIC_EINT1;
-	else if (tmp == 2)
-		accdet->data->caps |= ACCDET_PMIC_BI_EINT;
+		/* Only PMIC interrupts use the PMIC line selector. */
+		ret = of_property_read_u32(node, "headset-eint-num", &tmp);
+		if (ret)
+			tmp = 0;
+		if (tmp == 0)
+			accdet->data->caps |= ACCDET_PMIC_EINT0;
+		else if (tmp == 1)
+			accdet->data->caps |= ACCDET_PMIC_EINT1;
+		else if (tmp == 2)
+			accdet->data->caps |= ACCDET_PMIC_BI_EINT;
+	} else if (tmp == 1) {
+		accdet->data->caps |= ACCDET_AP_GPIO_EINT;
+	}
 
 	ret = of_property_read_u32(node,
 			"headset-eint-trig-mode", &tmp);
