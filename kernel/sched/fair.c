@@ -7434,6 +7434,12 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int sd_flag,
 	cpu = (result & LB_CPU_MASK);
 
 #ifdef CONFIG_MTK_SCHED_EXTENSION
+#ifdef CONFIG_UCLAMP_TASK
+	if (trace_sched_select_uclamp_enabled())
+		trace_sched_select_uclamp(p, cpu, task_util_est(p),
+					  uclamp_eff_value(p, UCLAMP_MIN),
+					  uclamp_eff_value(p, UCLAMP_MAX));
+#endif
 	trace_sched_select_task_rq(p, result, prev_cpu, cpu,
 		task_util(p), uclamp_task_util(p),
 		mtk_prefer_idle(p), wake_flags);

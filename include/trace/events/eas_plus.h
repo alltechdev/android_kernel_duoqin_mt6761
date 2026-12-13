@@ -5,6 +5,43 @@
 
 #ifdef CONFIG_MTK_SCHED_EXTENSION
 
+#ifdef CONFIG_UCLAMP_TASK
+TRACE_EVENT(sched_select_uclamp,
+
+	TP_PROTO(struct task_struct *p, int cpu, unsigned long util,
+		 unsigned long lower, unsigned long upper),
+
+	TP_ARGS(p, cpu, util, lower, upper),
+
+	TP_STRUCT__entry(
+		__array(char, comm, TASK_COMM_LEN)
+		__field(pid_t, pid)
+		__field(int, cpu)
+		__field(unsigned long, util)
+		__field(unsigned long, lower)
+		__field(unsigned long, upper)
+		__field(unsigned int, req_min)
+		__field(unsigned int, req_max)
+	),
+
+	TP_fast_assign(
+		memcpy(__entry->comm, p->comm, TASK_COMM_LEN);
+		__entry->pid = p->pid;
+		__entry->cpu = cpu;
+		__entry->util = util;
+		__entry->lower = lower;
+		__entry->upper = upper;
+		__entry->req_min = p->uclamp_req[UCLAMP_MIN].value;
+		__entry->req_max = p->uclamp_req[UCLAMP_MAX].value;
+	),
+
+	TP_printk("comm=%s pid=%d target=%d estimate=%lu min=%lu max=%lu req_min=%u req_max=%u",
+		  __entry->comm, __entry->pid, __entry->cpu, __entry->util,
+		  __entry->lower, __entry->upper, __entry->req_min,
+		  __entry->req_max)
+);
+#endif
+
 TRACE_EVENT(sched_select_task_rq,
 
 	TP_PROTO(struct task_struct *tsk,
