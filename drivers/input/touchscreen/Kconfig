@@ -1130,6 +1130,17 @@ config TOUCHSCREEN_RM_TS
 	  To compile this driver as a module, choose M here: the
 	  module will be called raydium_i2c_ts.
 
+config TOUCHSCREEN_F21_GSL3680
+	tristate "Qin F21 Pro GSL3680 using the original MediaTek device tree"
+	depends on ARM64 && !CPU_BIG_ENDIAN && I2C && FB && OF && REGULATOR && PINCTRL && CRYPTO
+	select FW_LOADER
+	select CRYPTO_SHA256
+	help
+	  Support the F21 Pro GSL3680 variant with the original cap_touch
+	  client and separate touch supply and interrupt node. Requires
+	  stock-gsl3680.records-le.bin and stock-gsl3680.config-le.bin.
+	  The module is named f21-gsl3680.
+
 config TOUCHSCREEN_SILEAD
 	tristate "Silead I2C touchscreen"
 	depends on I2C
