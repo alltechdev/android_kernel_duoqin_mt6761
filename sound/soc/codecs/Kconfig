@@ -387,6 +387,14 @@ config SND_SOC_ADAV803
 config SND_SOC_ADS117X
 	tristate
 
+config SND_SOC_AW87XXX
+	bool "Awinic AW87xxx Smart K PA"
+	depends on I2C
+	help
+	  Awinic AW87xxx mono class-D speaker amplifiers (AW87359, AW87390,
+	  AW87391, ...), configured over I2C from ACF firmware profiles.
+	  Built in so that the MediaTek codec can switch amplifier profiles.
+
 config SND_SOC_AK4104
 	tristate "AKM AK4104 CODEC"
 	depends on SPI_MASTER
