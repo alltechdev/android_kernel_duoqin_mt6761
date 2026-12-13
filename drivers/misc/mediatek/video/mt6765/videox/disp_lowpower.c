@@ -1132,30 +1132,43 @@ unsigned long long disp_lp_set_idle_check_interval(
 	return old_interval;
 }
 
+/* Cap each sleep, not the configured time since the last display kick. */
+static unsigned int disp_idle_delay_ms(u64 period_ms, u64 last_ns, u64 now_ns)
+{
+	u64 elapsed, period_ns;
+
+	period_ms = clamp_t(u64, period_ms, 1, 1000000);
+	if (!last_ns || last_ns == ~0ULL || now_ns < last_ns)
+		return min_t(u64, period_ms, MSEC_PER_SEC);
+
+	elapsed = now_ns - last_ns;
+	period_ns = period_ms * NSEC_PER_MSEC;
+	if (elapsed >= period_ns)
+		return 0;
+
+	return min_t(u64, MSEC_PER_SEC,
+		     DIV_ROUND_UP_ULL(period_ns - elapsed, NSEC_PER_MSEC));
+}
+
 static int _primary_path_idlemgr_monitor_thread(void *data)
 {
-	int ret = 0;
-	unsigned long long interval = 0;
-	unsigned long long time_diff;
+	unsigned int interval;
+	u64 period, last;
+	int ret;
 
 	msleep(16000);
 	while (1) {
 		ret = wait_event_interruptible(idlemgr_pgc->idlemgr_wait_queue,
 			atomic_read(&idlemgr_task_wakeup));
+		if (ret)
+			continue;
 
-		time_diff = local_clock() - idlemgr_pgc->idlemgr_last_kick_time;
-		interval = idle_check_interval * 1000 * 1000 - time_diff;
-		do_div(interval, 1000000);
-
+		period = READ_ONCE(idle_check_interval);
+		last = READ_ONCE(idlemgr_pgc->idlemgr_last_kick_time);
+		interval = disp_idle_delay_ms(period, last, sched_clock());
 		mmprofile_log_ex(ddp_mmp_get_events()->idle_monitor,
-			MMPROFILE_FLAG_PULSE, idle_check_interval, interval);
-
-		/* error handling */
-		interval = (long long)interval > 1000 ? 1000 : interval;
-		/* when starting up before the first time kick */
-		if (idlemgr_pgc->idlemgr_last_kick_time == 0)
-			msleep_interruptible(idle_check_interval);
-		else if ((long long)interval > 0)
+			MMPROFILE_FLAG_PULSE, period, interval);
+		if (interval)
 			msleep_interruptible(interval);
 
 		primary_display_manual_lock();
@@ -1169,18 +1182,22 @@ static int _primary_path_idlemgr_monitor_thread(void *data)
 
 		if (primary_display_is_idle()) {
 			primary_display_manual_unlock();
+			msleep_interruptible(50);
 			continue;
 		}
 
 #ifdef CONFIG_MTK_DISPLAY_120HZ_SUPPORT
 		if (primary_display_get_lcm_refresh_rate() == 120) {
 			primary_display_manual_unlock();
+			msleep_interruptible(50);
 			continue;
 		}
 #endif
-		time_diff = local_clock() - idlemgr_pgc->idlemgr_last_kick_time;
-		if (time_diff < idle_check_interval * 1000 * 1000) {
-			/* kicked in 100ms, it's not idle */
+		/* A kick while sleeping starts a new interval. */
+		last = idlemgr_pgc->idlemgr_last_kick_time;
+		if (last && last != ~0ULL &&
+		    disp_idle_delay_ms(READ_ONCE(idle_check_interval), last,
+				       sched_clock())) {
 			primary_display_manual_unlock();
 			continue;
 		}
@@ -1190,6 +1207,7 @@ static int _primary_path_idlemgr_monitor_thread(void *data)
 			DISPINFO(
 				"[disp_lowpower]esd checking,delay enter idle\n");
 			primary_display_manual_unlock();
+			msleep_interruptible(50);
 			continue;
 		}
 		/* double check if dynamic switch on/off */
@@ -1476,7 +1494,7 @@ void primary_display_idlemgr_kick(const char *source, int need_lock)
 		primary_display_manual_lock();
 
 	/* update kick timestamp */
-	idlemgr_pgc->idlemgr_last_kick_time = sched_clock();
+	WRITE_ONCE(idlemgr_pgc->idlemgr_last_kick_time, sched_clock());
 
 	if (primary_display_is_idle()) {
 		primary_display_idlemgr_leave_idle_nolock();
