@@ -302,7 +302,12 @@
  *******************************************/
 struct aw_device;
 
-#define AW_ALGO_AUTH_DSP
+/*
+ * The supplied F21 v3.0.0 driver has no delayed DSP-authentication worker and
+ * aw87xxx_dsp_isEnable() returns false. Keep this optional upstream feature
+ * available in source; the register/misc/TLV authentication paths stay active.
+ */
+/* #define AW_ALGO_AUTH_DSP */
 extern int g_algo_auth_st;
 
 enum AW_ALGO_AUTH_MODE {

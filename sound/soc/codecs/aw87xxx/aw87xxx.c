@@ -60,6 +60,8 @@
 #define AW87XXX_I2C_NAME	"aw87xxx_pa"
 #define AW87XXX_DRIVER_VERSION	"v3.0.0"
 #define AW87XXX_FW_BIN_NAME	"aw87xxx_acf.bin"
+#define AW87XXX_FW_BIN_NAME_AW87391 "aw87xxx_acf_aw87391.bin"
+#define AW87XXX_FW_BIN_NAME_AW87359 "aw87xxx_acf_aw87359.bin"
 
 /*************************************************************************
  * aw87xxx variable
@@ -1248,13 +1250,26 @@ exit_vmalloc_failed:
 
 static void aw87xxx_fw_load_init(struct aw87xxx *aw87xxx)
 {
+	const char *fw_name;
 #ifdef AW_CFG_UPDATE_DELAY
 	int cfg_timer_val = AW_CFG_UPDATE_DELAY_TIMER;
 #else
 	int cfg_timer_val = 0;
 #endif
 	AW_DEV_LOGI(aw87xxx->dev, "enter");
-	snprintf(aw87xxx->fw_name, AW87XXX_FW_NAME_MAX, "%s", AW87XXX_FW_BIN_NAME);
+	/* Exact supplied F21 chip-family dependency, verified in stock probe. */
+	switch (aw87xxx->aw_dev.chipid) {
+	case AW_DEV_CHIPID_C1:
+		fw_name = AW87XXX_FW_BIN_NAME_AW87391;
+		break;
+	case AW_DEV_CHIPID_59:
+		fw_name = AW87XXX_FW_BIN_NAME_AW87359;
+		break;
+	default:
+		fw_name = AW87XXX_FW_BIN_NAME;
+		break;
+	}
+	snprintf(aw87xxx->fw_name, AW87XXX_FW_NAME_MAX, "%s", fw_name);
 	aw87xxx_acf_init(&aw87xxx->aw_dev, &aw87xxx->acf_info, aw87xxx->dev_index);
 
 	INIT_DELAYED_WORK(&aw87xxx->fw_load_work, aw87xxx_fw_load_work);
