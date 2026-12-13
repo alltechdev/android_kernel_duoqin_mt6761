@@ -237,6 +237,23 @@ static int mtk8250_startup(struct uart_port *port)
 #endif
 	memset(&port->icount, 0, sizeof(port->icount));
 
+	/*
+	 * On the MT6761 console the TXEN test consumes the THRI before
+	 * another CPU services it, leaving a spurious IRQ at startup.
+	 * The earlier THRE reassertion test runs before IRQ registration.
+	 * Keep that test and avoid the redundant live TX interrupt.
+	 */
+	if (uart_console(port) &&
+	    of_device_is_compatible(port->dev->of_node, "mediatek,mt6761-uart")) {
+		unsigned char quirks = port->quirks;
+		int ret;
+
+		port->quirks |= UPQ_NO_TXEN_TEST;
+		ret = serial8250_do_startup(port);
+		port->quirks = quirks;
+		return ret;
+	}
+
 	return serial8250_do_startup(port);
 }
 
