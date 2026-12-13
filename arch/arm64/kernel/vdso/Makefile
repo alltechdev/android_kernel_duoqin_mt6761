@@ -34,6 +34,9 @@ OBJECT_FILES_NON_STANDARD	:= y
 KCOV_INSTRUMENT			:= n
 
 CFLAGS_vgettimeofday.o = -O2 -mcmodel=tiny
+# Android reserves x18 for the userspace shadow call stack even when
+# the kernel itself is built without CONFIG_SHADOW_CALL_STACK.
+CFLAGS_vgettimeofday.o += -ffixed-x18
 
 ifneq ($(c-gettimeofday-y),)
   CFLAGS_vgettimeofday.o += -include $(c-gettimeofday-y)
