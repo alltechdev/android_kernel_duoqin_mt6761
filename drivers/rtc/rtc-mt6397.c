@@ -853,7 +853,7 @@ out:
 		dev_notice(rtc->dev, "%s time is up\n",
 					pwron_alm ? "power-on" : "alarm");
 
-	return IRQ_NONE;
+	return IRQ_HANDLED;
 }
 
 static int __mtk_rtc_read_time(struct mt6397_rtc *rtc,
