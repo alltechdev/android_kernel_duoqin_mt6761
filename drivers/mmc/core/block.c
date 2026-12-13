@@ -50,6 +50,7 @@
 #include "mtk_mmc_block.h"
 #include "queue.h"
 #include "block.h"
+#include "f21-hw-info.h"
 #include "core.h"
 #include "card.h"
 #include "crypto.h"
@@ -3150,6 +3151,11 @@ static int mmc_blk_probe(struct mmc_card *card)
 		pm_runtime_set_active(&card->dev);
 		pm_runtime_enable(&card->dev);
 	}
+
+#ifdef CONFIG_MMC_F21_HW_INFO
+	if (mmc_card_mmc(card))
+		f21_set_emmc_size(cap_str);
+#endif
 
 	if (card->host->caps2 & MMC_CAP2_CQE)
 		mmc_boot_type = 1;

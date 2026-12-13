@@ -43,6 +43,13 @@ config MMC_BLOCK
 	  mount the filesystem. Almost everyone wishing MMC support
 	  should say Y or M here.
 
+config MMC_F21_HW_INFO
+	bool "Qin F21 Pro hardware capacity reporting"
+	depends on MMC_BLOCK=y && SYSFS && PROC_FS
+	help
+	  Report the F21 memory and storage classes via /sys/hw_info and
+	  /proc/version_memInfo using the original Android firmware formats.
+
 config MMC_BLOCK_MINORS
 	int "Number of minors per block device"
 	depends on MMC_BLOCK
