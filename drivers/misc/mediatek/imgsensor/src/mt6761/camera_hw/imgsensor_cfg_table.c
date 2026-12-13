@@ -141,6 +141,22 @@ struct IMGSENSOR_HW_POWER_SEQ platform_power_sequence[] = {
 
 /* Legacy design */
 struct IMGSENSOR_HW_POWER_SEQ sensor_power_sequence[] = {
+#if defined(SP2507_MIPI_RAW)
+	/* Stock F21 OV02B10 OFILM; distinct front rail order and delays. */
+	{
+		SENSOR_DRVNAME_SP2507_MIPI_RAW,
+		{
+			{PDN, Vol_Low, 0},
+			{RST, Vol_Low, 0},
+			{DOVDD, Vol_1800, 0},
+			{DVDD, Vol_1200, 2},
+			{AVDD, Vol_2800, 7},
+			{PDN, Vol_High, 6},
+			{SensorMCLK, Vol_High, 0},
+			{RST, Vol_High, 12},
+		},
+	},
+#endif
 #if defined(SP5508_MIPI_RAW)
 	/* stock F21 Pro sequence */
 	{

@@ -303,6 +303,8 @@
 #define SP2509_SENSOR_ID                        0x2509
 #define SP250A_SENSOR_ID                        0x250A
 #define SP5508_SENSOR_ID                        0x5508
+/* F21 stock SP2507 registration actually probes OV02B10 OFILM silicon. */
+#define SP2507_SENSOR_ID                        0x002b
 /*A*/
 #define A5141MIPI_SENSOR_ID                     0x4800
 #define A5142MIPI_SENSOR_ID                     0x4800
@@ -507,6 +509,7 @@
 #define SENSOR_DRVNAME_SP2509_MIPI_RAW          "sp2509_mipi_raw"
 #define SENSOR_DRVNAME_SP250A_MIPI_RAW          "sp250a_mipi_raw"
 #define SENSOR_DRVNAME_SP5508_MIPI_RAW          "sp5508_mipi_raw"
+#define SENSOR_DRVNAME_SP2507_MIPI_RAW          "sp2507_mipi_raw"
 /*A*/
 #define SENSOR_DRVNAME_A5141_MIPI_RAW           "a5141_mipi_raw"
 #define SENSOR_DRVNAME_A5142_MIPI_RAW           "a5142_mipi_raw"
