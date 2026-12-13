@@ -36,6 +36,7 @@
 *                    E X T E R N A L   R E F E R E N C E S
 ********************************************************************************
 */
+#include <linux/syscore_ops.h>
 #include "osal_typedef.h"
 #include "mtk_wcn_consys_hw.h"
 #include "wmt_step.h"
@@ -73,8 +74,8 @@
 */
 static INT32 mtk_wmt_probe(struct platform_device *pdev);
 static INT32 mtk_wmt_remove(struct platform_device *pdev);
-static INT32 mtk_wmt_suspend(struct device *dev);
-static INT32 mtk_wmt_resume(struct device *dev);
+static int mtk_wmt_suspend(void);
+static void mtk_wmt_resume(void);
 
 /*******************************************************************************
 *                            P U B L I C   D A T A
@@ -138,10 +139,12 @@ const struct of_device_id apwmt_of_ids[] = {
 struct CONSYS_BASE_ADDRESS conn_reg;
 #endif
 
-static const struct dev_pm_ops wmt_drv_pm_ops = {
-	.suspend_noirq = mtk_wmt_suspend,
-	.resume_noirq = mtk_wmt_resume,
+/* F21 WMT uses system core callbacks, including on syscore devices. */
+static struct syscore_ops wmt_dbg_syscore_ops = {
+	.suspend = mtk_wmt_suspend,
+	.resume = mtk_wmt_resume,
 };
+static bool wmt_driver_registered;
 
 static struct platform_driver mtk_wmt_dev_drv = {
 	.probe = mtk_wmt_probe,
@@ -152,7 +155,6 @@ static struct platform_driver mtk_wmt_dev_drv = {
 #ifdef CONFIG_OF
 		   .of_match_table = apwmt_of_ids,
 #endif
-		   .pm = &wmt_drv_pm_ops,
 		   },
 };
 
@@ -409,13 +411,16 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 
 	INIT_WORK(&plt_resume_worker, plat_resume_handler);
 
-	atomic_set(&g_probe_called, 1);
+	atomic_set_release(&g_probe_called, 1);
 
 	return 0;
 }
 
 static INT32 mtk_wmt_remove(struct platform_device *pdev)
 {
+	atomic_set(&g_probe_called, 0);
+	cancel_work_sync(&plt_resume_worker);
+
 	if (wmt_consys_ic_ops->consys_ic_need_store_pdev) {
 		if (wmt_consys_ic_ops->consys_ic_need_store_pdev() == MTK_WCN_BOOL_TRUE)
 			pm_runtime_disable(&pdev->dev);
@@ -434,15 +439,17 @@ static INT32 mtk_wmt_remove(struct platform_device *pdev)
 	osal_unsleepable_lock_deinit(&g_sleep_counter_spinlock);
 	osal_sleepable_lock_deinit(&g_adie_chipid_lock);
 
-	atomic_set(&g_probe_called, 0);
 	return 0;
 }
 
-static INT32 mtk_wmt_suspend(struct device *dev)
+static int mtk_wmt_suspend(void)
 {
-	WMT_PLAT_PR_INFO(" mtk_wmt_suspend !!");
-	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_WHEN_AP_SUSPEND);
+	/* The registration wait can expire before a deferred probe. */
+	if (!atomic_read_acquire(&g_probe_called))
+		return 0;
 
+	/* Syscore runs with IRQs off. Do not run sleepable STEP actions. */
+	WMT_PLAT_PR_INFO(" mtk_wmt_suspend !!");
 	mtk_wcn_consys_sleep_info_clear();
 	return 0;
 }
@@ -492,12 +499,13 @@ static void plat_resume_handler(struct work_struct *work)
 	}
 }
 
-static INT32 mtk_wmt_resume(struct device *dev)
+static void mtk_wmt_resume(void)
 {
+	if (!atomic_read_acquire(&g_probe_called))
+		return;
+
 	WMT_PLAT_PR_INFO(" mtk_wmt_resume !!");
 	schedule_work(&plt_resume_worker);
-
-	return 0;
 }
 
 INT32 mtk_wcn_consys_sleep_info_read_all_ctrl(P_CONSYS_STATE state)
@@ -968,6 +976,8 @@ INT32 mtk_wcn_consys_hw_init(VOID)
 			retry++;
 			WMT_PLAT_PR_INFO("g_probe_called = 0, retry = %d\n", retry);
 		}
+		register_syscore_ops(&wmt_dbg_syscore_ops);
+		wmt_driver_registered = true;
 	}
 
 	return iRet;
@@ -976,16 +986,15 @@ INT32 mtk_wcn_consys_hw_init(VOID)
 
 INT32 mtk_wcn_consys_hw_deinit(VOID)
 {
-
-	if (pEmibaseaddr) {
-		if (wmt_consys_ic_ops->consys_ic_emi_coredump_remapping)
-			wmt_consys_ic_ops->consys_ic_emi_coredump_remapping(&pEmibaseaddr, 0);
-	}
+	if (wmt_driver_registered) {
+		unregister_syscore_ops(&wmt_dbg_syscore_ops);
 #ifdef CONFIG_MTK_HIBERNATION
-	unregister_swsusp_restore_noirq_func(ID_M_CONNSYS);
+		unregister_swsusp_restore_noirq_func(ID_M_CONNSYS);
 #endif
-
-	platform_driver_unregister(&mtk_wmt_dev_drv);
+		/* remove drains the resume worker before releasing EMI. */
+		platform_driver_unregister(&mtk_wmt_dev_drv);
+		wmt_driver_registered = false;
+	}
 
 	if (wmt_consys_ic_ops)
 		wmt_consys_ic_ops = NULL;
